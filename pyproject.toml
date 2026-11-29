@@ -5,6 +5,7 @@ description = "한마음ON - 사내 업무 포털 (1단계 시연용 뼈대)"
 requires-python = ">=3.11"
 dependencies = [
     "python-dotenv>=1.2.4",
+    "requests>=2.34.2",
     "streamlit>=1.67.0",
     "supabase>=2.34.1",
 ]

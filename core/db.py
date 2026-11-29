@@ -9,25 +9,9 @@
 
 from __future__ import annotations
 
-import os
 from functools import lru_cache
 
-from dotenv import load_dotenv
-
-load_dotenv()
-
-
-def _read_setting(name: str) -> str | None:
-    """secrets.toml을 먼저 보고, 없으면 환경변수를 본다."""
-    try:
-        import streamlit as st
-
-        if name in st.secrets:
-            return str(st.secrets[name])
-    except Exception:
-        # secrets.toml이 없거나 Streamlit 밖(pytest 등)에서 실행된 경우
-        pass
-    return os.getenv(name)
+from core.config import read_setting as _read_setting
 
 
 def is_configured() -> bool:

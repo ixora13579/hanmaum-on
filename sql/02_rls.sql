@@ -194,6 +194,14 @@ begin
   end loop;
 end $$;
 
+-- 테이블 권한. RLS 는 "어떤 행"만 거르고, 테이블 자체 권한(GRANT)은 따로 있어야 한다.
+-- 최근 Supabase 프로젝트는 public 테이블에 자동 GRANT 를 하지 않으므로 직접 준다.
+--   authenticated: 기본 DML 권한만. 실제로 무엇을 할 수 있는지는 아래 정책과 03_functions 트리거가 정한다.
+--   anon: 권한 없음 (비로그인은 아무것도 못 본다. 위 원칙과 같음).
+-- 정책이 없는 동작(예: audit_log 쓰기, 거래 삭제)은 GRANT 가 있어도 RLS 가 거부한다.
+revoke all on all tables in schema public from anon;
+grant select, insert, update, delete on all tables in schema public to authenticated;
+
 
 -- -----------------------------------------------------------------------------
 -- 2. 기관·공휴일·근로조건 기준표: 로그인 사용자 조회, 시스템 권한만 쓰기

@@ -270,8 +270,9 @@ select pg_temp.expect_blocked(
 -- ===========================================================================
 select pg_temp.act_as_admin_sql();
 set local role anon;
-select pg_temp.expect((select count(*) from public.employees) = 0 and (select count(*) from public.leave_requests) = 0,
-                      '7-1 비로그인: 직원·연가 0건');
+-- anon 에는 테이블 권한이 없으므로 '권한 없음' 거부 또는 0행이면 통과
+select pg_temp.expect_blocked('select 1 from public.employees', '7-1 비로그인: 직원 조회 불가');
+select pg_temp.expect_blocked('select 1 from public.leave_requests', '7-1 비로그인: 연가 조회 불가');
 reset role;
 select pg_temp.expect(
   (select count(*) from public.leave_requests r join public.employees e on e.id = r.employee_id where e.employee_no = 'demo-worker')

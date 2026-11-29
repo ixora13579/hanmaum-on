@@ -38,7 +38,7 @@ MENUS: dict[str, tuple[str, str]] = {
     "headcount": ("인력현황", ":material/groups:"),
     "roles": ("권한관리", ":material/admin_panel_settings:"),
     "settings": ("설정", ":material/settings:"),
-    "audit": ("감사로그", ":material/fact_check:"),
+    "audit": ("로그기록", ":material/fact_check:"),
 }
 
 # 설계서 9장 화면 구성 기준

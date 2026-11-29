@@ -1,0 +1,29 @@
+# --- 비밀정보 (절대 커밋 금지) ---
+.streamlit/secrets.toml
+.env
+.env.*
+!.env.example
+
+# --- 가상환경 ---
+.venv/
+venv/
+
+# --- 파이썬 캐시/빌드 ---
+__pycache__/
+*.py[cod]
+*.egg-info/
+build/
+dist/
+
+# --- 테스트/도구 캐시 ---
+.pytest_cache/
+.coverage
+htmlcov/
+.ruff_cache/
+.mypy_cache/
+
+# --- 에디터/OS ---
+.vscode/
+.idea/
+.DS_Store
+Thumbs.db

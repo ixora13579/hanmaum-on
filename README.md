@@ -11,7 +11,7 @@ uv run streamlit run app.py     # http://localhost:8501
 uv run pytest                   # 테스트
 ```
 
-## 시연 계정 (비밀번호 공통: demo1234)
+## 시연 계정
 
 | 사번 | 역할 |
 | :--- | :--- |
@@ -20,13 +20,22 @@ uv run pytest                   # 테스트
 | demo-org1 | 1차 기관 관리자 |
 | demo-org2 | 2차 기관 관리자 |
 | demo-worker | 직원 |
+| demo-worker1 ~ 20 | 직원 (가상 근로자, demo-worker20 은 퇴직자라 로그인 불가) |
 
-Supabase 연결 전에는 세션 기반 임시 로그인으로 동작합니다.
+- **Supabase 연결 시**: Supabase Auth 로 로그인합니다. 비밀번호는 `scripts/create_demo_auth_users.py` 로
+  정한 공통 비밀번호이며 제출 자료에서 따로 안내합니다. 시연 계정은 비밀번호를 바꿀 수 없습니다.
+- **Supabase 미연결 시**: 위 5개 계정으로 세션 기반 임시 로그인 (비밀번호 `demo1234`).
+  Supabase 가 설정되어 있으면 이 임시 비밀번호로는 로그인되지 않습니다.
+
+로그인 흐름: 사번 → `사번@hanmaum.local` 로 Supabase Auth 로그인 → `my_profile()` 로 정보·권한 조회 →
+(필요 시) 첫 로그인 비밀번호 변경 → 개인정보 처리 안내 확인 → 역할별 메뉴.
+로그인 실패 5회면 5분 제한, 30분 동안 사용하지 않으면 자동 로그아웃됩니다.
 
 ## Supabase 연결
 
 `.streamlit/secrets.toml.example`을 `.streamlit/secrets.toml`로 복사하고 값을 채웁니다.
 `secrets.toml`과 `.env`는 `.gitignore`로 커밋에서 제외됩니다. `service_role` 키는 앱에 넣지 않습니다.
+Supabase 대시보드에서 자가 가입(Allow new users to sign up)은 꺼 둡니다 (설계서 7.2).
 
 ## 배포용 패키지 목록 갱신
 

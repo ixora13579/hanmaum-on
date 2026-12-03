@@ -100,7 +100,7 @@ def test_history_covers_each_status():
     statuses = {r[6] for r in REQ}
     assert statuses == {"승인", "반려", "취소", "신청"}
     assert any(r[4] != "null" for r in REQ)                 # 반차 포함
-    assert "status = '취소'" in SQL_NO_COMMENTS               # 승인 후 취소 시나리오
+    assert "status = '승인취소'" in SQL_NO_COMMENTS           # 승인 후 취소 시나리오 (설계서 5.2.7)
 
 
 def test_no_personal_or_credential_data_in_seed():
@@ -118,11 +118,14 @@ def test_seed_has_environment_guard():
 
 def test_seed_inserts_are_idempotent():
     inserts = re.findall(r"insert into public\.(\w+)", SQL_NO_COMMENTS)
-    assert set(inserts) == {"employees", "leave_entitlements", "leave_requests", "shifts"}
+    assert set(inserts) == {"employees", "leave_entitlements", "leave_requests", "shifts", "union_time_off",
+                            "certificate_requests"}
     for table, guard in [("employees", "on conflict (employee_no)"),
                          ("leave_entitlements", "on conflict (employee_id, leave_year, leave_type) do nothing"),
                          ("leave_requests", "where not exists"),
-                         ("shifts", "on conflict (employee_id, date) do nothing")]:
+                         ("shifts", "on conflict (employee_id, date) do nothing"),
+                         ("union_time_off", "on conflict (employee_id, valid_from) do nothing"),
+                         ("certificate_requests", "where not exists")]:
         block = SQL_NO_COMMENTS.split(f"insert into public.{table}", 1)[1].split(";", 1)[0]
         assert guard in block, table
 

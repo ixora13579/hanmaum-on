@@ -3,6 +3,8 @@
 실행: uv run streamlit run app.py
 로그인 전에는 로그인 화면만, 첫 로그인 절차(비밀번호 변경 → 개인정보 처리 안내 확인)가 남아 있으면
 그 화면만, 모두 끝나면 역할별로 허용된 메뉴만 보인다.
+관리자(공무원)와 근로자(공무직)는 서로 다른 페이지 묶음(pages/admin, pages/worker)만 등록되고
+각자의 홈으로 바로 이동한다(설계서 4.1, 9장). 각 페이지도 core.ui.guard 로 한 번 더 확인한다.
 st.navigation에 등록되지 않은 페이지는 URL로도 열 수 없다.
 단, 메뉴 숨김은 편의이고 실제 데이터 차단은 Supabase RLS가 담당한다(설계서 9장).
 """
@@ -37,7 +39,7 @@ def login_page() -> None:
 
         locked = auth.locked_seconds()
         with st.form("login_form"):
-            employee_no = st.text_input("사번", placeholder="예: demo-worker")
+            employee_no = st.text_input("사번 또는 관리자 계정번호", placeholder="예: demo-worker")
             password = st.text_input("비밀번호", type="password")
             submitted = st.form_submit_button("로그인", type="primary", width="stretch", disabled=locked > 0)
 
@@ -51,7 +53,7 @@ def login_page() -> None:
             else:
                 if result is None:
                     auth.login_failed(employee_no)
-                    st.error("사번 또는 비밀번호가 올바르지 않습니다.")
+                    st.error("계정 또는 비밀번호가 올바르지 않습니다.")
                 else:
                     auth.login(result)
                     st.rerun()
@@ -60,7 +62,8 @@ def login_page() -> None:
             st.markdown(PRIVACY_NOTICE)
         if db.is_configured():
             with st.expander("시연 계정"):
-                st.table([{"사번": u.employee_no, "역할": u.role_label} for u in auth.DEMO_USERS.values()])
+                st.table([{"계정": u.employee_no, "구분": "관리자" if u.is_official else "근로자", "역할": u.role_label}
+                          for u in auth.DEMO_USERS.values()])
                 st.caption("비밀번호는 제출 자료(README)의 시연 안내를 확인하세요.")
         else:
             with st.expander(f"시연 계정 5종 (비밀번호 공통: {auth.DEMO_PASSWORD})"):
@@ -108,12 +111,11 @@ def privacy_ack_page() -> None:
             st.rerun()
 
 
-def build_pages(role: str) -> list:
-    pages = []
-    for key in auth.menus_for(role):
-        title, icon = auth.MENUS[key]
-        pages.append(st.Page(f"pages/{key}.py", title=title, icon=icon, default=(key == "home")))
-    return pages
+def build_pages(user: auth.User) -> list:
+    """로그인 사용자 역할의 페이지만 등록한다. 첫 페이지(근로자 홈 / 관리자 홈)가 기본 화면."""
+    keys = auth.menus_for(user.role, user.areas)
+    return [st.Page(auth.MENUS[k][0], title=auth.MENUS[k][1], icon=auth.MENUS[k][2], url_path=k,
+                    default=(i == 0)) for i, k in enumerate(keys)]
 
 
 user = auth.current_user()
@@ -130,11 +132,12 @@ elif not user.privacy_ack:
                         position="hidden")
 else:
     with st.sidebar:
-        st.markdown(f"### 한마음ON\n**{user.name}** · {user.role_label}  \n{user.org_name} · {user.employee_no}")
+        kind = "관리자 계정" if user.is_official else "근로자"
+        st.markdown(f"### 한마음ON\n**{user.name}** · {user.role_label}  \n{user.org_name} · {user.employee_no} · {kind}")
         if st.button("로그아웃", icon=":material/logout:", width="stretch"):
             auth.logout()
             st.rerun()
         st.divider()
-    nav = st.navigation(build_pages(user.role))
+    nav = st.navigation(build_pages(user))
 
 nav.run()

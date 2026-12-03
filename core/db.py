@@ -66,3 +66,341 @@ def connection_status() -> str:
     if not is_configured():
         return "시연 모드 (Supabase 미연결)"
     return "Supabase 연결됨" if session_client() is not None else "Supabase 설정됨"
+
+
+# =============================================================================
+# 데이터 접근 (로그인한 사용자 권한으로만. 어떤 행이 보이는지는 RLS 가 정한다)
+# 개인정보가 들어 있으므로 st.cache_* 로 캐시하지 않는다 (설계서 7.3).
+# =============================================================================
+class NotConnected(Exception):
+    """Supabase 로그인 상태가 아님."""
+
+
+class DataError(Exception):
+    """화면에 보여 줄 수 있는 짧은 오류 이유만 담는다 (DB 내용·키·내부 경로 없음, 설계서 7.3)."""
+
+
+def _client():
+    client = session_client()
+    if client is None:
+        raise NotConnected("Supabase 로그인 상태에서만 사용할 수 있습니다")
+    return client
+
+
+def friendly_error(e: Exception) -> str:
+    """DB 오류 → 화면용 문구. 우리 트리거가 낸 업무 규칙 메시지(P0001)만 그대로 보여 준다."""
+    code = str(getattr(e, "code", "") or "")
+    message = str(getattr(e, "message", "") or "")
+    if code == "P0001" and message:
+        return message
+    if code == "42501":
+        return "권한이 없습니다."
+    if code == "23505":
+        return "이미 같은 내용이 저장되어 있습니다."
+    if code.startswith("23"):
+        return f"입력값이 규칙에 맞지 않습니다. (오류 코드 {code})"
+    suffix = f" (오류 코드 {code})" if code.isalnum() and len(code) <= 10 else ""
+    return "처리하지 못했습니다. 잠시 후 다시 시도하세요." + suffix
+
+
+def _run(query):
+    try:
+        return query.execute().data
+    except Exception as e:
+        raise DataError(friendly_error(e)) from e
+
+
+def write_audit(action: str, target_type: str | None = None, target_id: str | None = None,
+                detail: dict | None = None) -> None:
+    """앱이 직접 남기는 로그기록 (CSV 내려받기 등). 실패해도 화면 흐름은 막지 않는다."""
+    client = session_client()
+    if client is None:
+        return
+    try:
+        client.rpc("write_audit_log", {"p_action": action, "p_target_type": target_type,
+                                       "p_target_id": target_id, "p_detail": detail or {}}).execute()
+    except Exception:
+        pass
+
+
+# --- 공휴일 (공개 데이터) ---------------------------------------------------
+def holidays(year: int) -> list[str]:
+    rows = _run(_client().table("holidays").select("date")
+                .gte("date", f"{year}-01-01").lte("date", f"{year + 1}-12-31"))
+    return [r["date"] for r in rows or []]
+
+
+# --- 휴가·복무 신청 (설계서 5.2.7) ----------------------------------------------
+#   근로자: 본인 신청·취소·취소요청. 관리자: 관할 '인사복무' 범위의 승인·반려·취소 처리.
+#   상태 전이·사유 필수·자격·한도·잔여 검사는 DB 트리거가, 범위는 RLS 가 판단한다.
+_REQ_COLS = ("id, employee_id, request_type, timing, start_date, end_date, start_time, end_time, time_kind, half_day, "
+             "days, hours, memo, place, purpose, late_reason, status, decision_reason, cancel_reason, "
+             "cancel_requested_at, decided_at, created_at")
+_REQ_WITH_EMP = _REQ_COLS + ", employees!inner(employee_no, name, job_type, organizations!inner(name, path))"
+
+
+def request_types() -> list[dict]:
+    return _run(_client().table("request_types")
+                .select("code, category, unit, allow_full_day, allow_half_day, allow_hours, time_kinds, "
+                        "deducts_annual, paid, evidence, evidence_hint, needs_place, eligibility, yearly_limit, "
+                        "sort_order, description")
+                .eq("is_active", True).order("sort_order")) or []
+
+
+def my_leave_balance(year: int) -> dict | None:
+    """{'year', 'remaining', 'pending'} 또는 None(재직 근로자가 아님 — 관리자 계정 포함)."""
+    return _run(_client().rpc("my_leave_balance", {"p_year": year}))
+
+
+def my_employee(employee_id: int) -> dict | None:
+    rows = _run(_client().table("employees")
+                .select("employee_no, name, job_type, hire_date, status, organizations!inner(name, path)")
+                .eq("id", employee_id)) or []
+    return rows[0] if rows else None
+
+
+def my_entitlements(employee_id: int) -> list[dict]:
+    return _run(_client().table("leave_entitlements")
+                .select("leave_year, leave_type, granted_days, grant_date, effective_from, effective_to")
+                .eq("employee_id", employee_id).order("leave_year", desc=True)) or []
+
+
+def requests_of(employee_id: int, year: int | None = None) -> list[dict]:
+    q = _client().table("leave_requests").select(_REQ_COLS).eq("employee_id", employee_id) \
+        .order("start_date", desc=True)
+    if year is not None:
+        q = q.gte("start_date", f"{year}-01-01").lte("start_date", f"{year}-12-31")
+    return _run(q) or []
+
+
+def leave_transactions_of(employee_id: int, year: int) -> list[dict]:
+    return _run(_client().table("leave_transactions")
+                .select("id, transaction_type, days, transaction_date, source_id, reason_code")
+                .eq("employee_id", employee_id).eq("leave_year", year)
+                .order("transaction_date").order("id")) or []
+
+
+def union_time_off_of(employee_id: int) -> list[dict]:
+    return _run(_client().table("union_time_off").select("valid_from, valid_to, yearly_hours")
+                .eq("employee_id", employee_id).order("valid_from", desc=True)) or []
+
+
+def training_completions_of(employee_id: int) -> list[dict]:
+    return _run(_client().table("safety_training_completions")
+                .select("completed_at, confirmed_by, safety_trainings!inner(title, start_date, due_date)")
+                .eq("employee_id", employee_id).order("completed_at", desc=True)) or []
+
+
+def create_request(row: dict) -> dict:
+    """신청 저장. 상태('신청')·사전/사후 구분은 DB 트리거가 정한다."""
+    data = _run(_client().table("leave_requests").insert({**row, "status": "신청"}))
+    return (data or [{}])[0]
+
+
+def _set_status(request_id: int, values: dict) -> None:
+    data = _run(_client().table("leave_requests").update(values).eq("id", request_id))
+    if not data:
+        raise DataError("처리할 수 없는 신청입니다. 상태가 바뀌었거나 권한이 없습니다.")
+
+
+def cancel_request(request_id: int, reason: str | None = None) -> None:
+    """근로자 본인: 승인 전 취소."""
+    _set_status(request_id, {"status": "취소", "cancel_reason": (reason or "").strip() or None})
+
+
+def request_cancellation(request_id: int, reason: str) -> None:
+    """근로자 본인: 승인 후 취소 요청 (사유 필수, 관리자가 처리할 때까지 차감 유지)."""
+    _set_status(request_id, {"status": "취소요청", "cancel_reason": (reason or "").strip() or None})
+
+
+def decide_request(request_id: int, status: str, reason: str | None = None) -> None:
+    """관리자: 승인·반려·취소요청 처리·승인 후 취소. 반려·취소요청 반려·직접 승인취소는 사유 필수(DB 검사)."""
+    _set_status(request_id, {"status": status, "decision_reason": (reason or "").strip() or None})
+
+
+def request_history(request_ids: list[int]) -> list[dict]:
+    if not request_ids:
+        return []
+    return _run(_client().table("request_history")
+                .select("request_id, from_status, to_status, actor_kind, reason, at")
+                .in_("request_id", [int(i) for i in request_ids]).order("at").order("id")) or []
+
+
+def scope_requests(year: int | None = None, statuses: tuple[str, ...] | None = None) -> list[dict]:
+    """관할 근로자 신청 (RLS 가 '인사복무' 범위 안만 돌려준다. 시스템 관리자는 0건)."""
+    q = _client().table("leave_requests").select(_REQ_WITH_EMP).order("start_date")
+    if year is not None:
+        q = q.gte("start_date", f"{year}-01-01").lte("start_date", f"{year}-12-31")
+    if statuses:
+        q = q.in_("status", list(statuses))
+    return _run(q) or []
+
+
+def pending_counts() -> dict[str, int]:
+    """관할 범위의 처리 대기 건수 {'신청': n, '취소요청': m, '증명서': k}."""
+    out = {}
+    for key, table, status in (("신청", "leave_requests", "신청"), ("취소요청", "leave_requests", "취소요청"),
+                               ("증명서", "certificate_requests", "신청")):
+        try:
+            res = (_client().table(table).select("id", count="exact", head=True)
+                   .eq("status", status).execute())
+        except Exception as e:
+            raise DataError(friendly_error(e)) from e
+        out[key] = int(res.count or 0)
+    return out
+
+
+# --- 증명서 발급 신청 (재직·경력증명서, 설계서 5.2.8) ------------------------------
+_CERT_COLS = ("id, employee_id, cert_type, purpose, submit_to, copies, status, decision_reason, issue_no, "
+              "issued_at, created_at")
+_CERT_WITH_EMP = _CERT_COLS + (", employees!inner(employee_no, name, job_type, hire_date, retire_date, status, "
+                               "organizations!inner(name, path))")
+
+
+def certificates_of(employee_id: int) -> list[dict]:
+    return _run(_client().table("certificate_requests").select(_CERT_WITH_EMP)
+                .eq("employee_id", employee_id).order("created_at", desc=True)) or []
+
+
+def create_certificate(employee_id: int, cert_type: str, purpose: str, submit_to: str | None, copies: int) -> None:
+    _run(_client().table("certificate_requests").insert({
+        "employee_id": employee_id, "cert_type": cert_type, "purpose": purpose.strip(),
+        "submit_to": (submit_to or "").strip() or None, "copies": int(copies), "status": "신청"}))
+
+
+def _set_cert(cert_id: int, values: dict) -> None:
+    data = _run(_client().table("certificate_requests").update(values).eq("id", cert_id))
+    if not data:
+        raise DataError("처리할 수 없는 신청입니다. 상태가 바뀌었거나 권한이 없습니다.")
+
+
+def cancel_certificate(cert_id: int) -> None:
+    _set_cert(cert_id, {"status": "취소"})
+
+
+def decide_certificate(cert_id: int, status: str, reason: str | None = None) -> None:
+    """관리자: 발급(발급번호 자동) 또는 반려(사유 필수, DB 검사)."""
+    _set_cert(cert_id, {"status": status, "decision_reason": (reason or "").strip() or None})
+
+
+def scope_certificates(statuses: tuple[str, ...] | None = None) -> list[dict]:
+    q = _client().table("certificate_requests").select(_CERT_WITH_EMP).order("created_at")
+    if statuses:
+        q = q.in_("status", list(statuses))
+    return _run(q) or []
+
+
+def scope_union_time_off() -> list[dict]:
+    return _run(_client().table("union_time_off").select("employee_id, valid_from, valid_to, yearly_hours")) or []
+
+
+def request_stats(year: int) -> list[dict]:
+    """기관·유형·상태별 집계 (이름 없음). 시스템 관리자는 전체, '인사복무' 관리자는 관할 기관."""
+    return _run(_client().rpc("request_stats", {"p_year": year})) or []
+
+
+def leave_usage_stats(year: int) -> list[dict]:
+    """기관별 연차 발생·사용·잔여 집계 (이름 없음)."""
+    return _run(_client().rpc("leave_usage_stats", {"p_year": year})) or []
+
+
+# --- 인력현황 ---------------------------------------------------------------
+def scope_employees() -> list[dict]:
+    return _run(_client().table("employees")
+                .select("id, employee_no, name, job_type, status, hire_date, org_id, "
+                        "organizations!inner(name, path, level)")
+                .order("employee_no")) or []
+
+
+def scope_quotas(year: int) -> list[dict]:
+    return _run(_client().table("headcount_quotas")
+                .select("org_id, job_type, year, quota, organizations!inner(name, path)")
+                .eq("year", year)) or []
+
+
+def scope_leave_transactions(year: int) -> list[dict]:
+    return _run(_client().table("leave_transactions")
+                .select("employee_id, transaction_type, days").eq("leave_year", year)) or []
+
+
+# --- 기관 (로그인 사용자 누구나 조회 가능한 공개 정보) ---------------------------
+def organizations() -> list[dict]:
+    return _run(_client().table("organizations")
+                .select("id, name, path, level, has_safety_committee").eq("is_active", True)
+                .order("path")) or []
+
+
+# --- 공고 (설계서 5.3). 어떤 공고가 보이는지는 RLS 가 정한다 ------------------------
+def notices() -> list[dict]:
+    return _run(_client().table("notices")
+                .select("id, type, title, body, link_url, is_global, pinned, start_at, end_at, "
+                        "display_name, result_text, author_id, notice_targets(org_id)")
+                .order("pinned", desc=True).order("start_at", desc=True)) or []
+
+
+def create_notice(type_: str, title: str, body: str, link_url: str | None, start_at: str | None,
+                  end_at: str | None, display_name: str, org_ids: list[int]) -> int:
+    """공고 + 대상 기관을 한 번에 저장 (sql/03_functions.sql create_notice, 호출자 권한·RLS 적용)."""
+    return _run(_client().rpc("create_notice", {
+        "p_type": type_, "p_title": title, "p_body": body, "p_link_url": link_url or None,
+        "p_start_at": start_at, "p_end_at": end_at, "p_display_name": display_name,
+        "p_org_ids": [int(i) for i in org_ids],
+    }))
+
+
+def update_notice(notice_id: int, values: dict) -> None:
+    """작성자 본인 수정 (결과 이어쓰기·마감일·링크). 링크 변경은 트리거가 로그기록에 남긴다."""
+    data = _run(_client().table("notices").update(values).eq("id", notice_id))
+    if not data:
+        raise DataError("수정할 수 없는 공고입니다. 작성자만 수정할 수 있습니다.")
+
+
+def my_read_notice_ids(user_id: str) -> set[int]:
+    rows = _run(_client().table("notice_reads").select("notice_id").eq("user_id", user_id)) or []
+    return {r["notice_id"] for r in rows}
+
+
+def mark_notice_read(notice_id: int, user_id: str) -> None:
+    _run(_client().table("notice_reads").upsert({"notice_id": notice_id, "user_id": user_id},
+                                                on_conflict="notice_id,user_id", ignore_duplicates=True))
+
+
+def notice_read_counts(notice_ids: list[int]) -> dict[int, int]:
+    """확인 인원 (관리자용). RLS 상 '소통' 범위 관리자·시스템 관리자만 다른 사람 기록이 보인다."""
+    if not notice_ids:
+        return {}
+    rows = _run(_client().table("notice_reads").select("notice_id").in_("notice_id", notice_ids)) or []
+    counts: dict[int, int] = {}
+    for r in rows:
+        counts[r["notice_id"]] = counts.get(r["notice_id"], 0) + 1
+    return counts
+
+
+def current_user_id() -> str | None:
+    client = session_client()
+    if client is None:
+        return None
+    try:
+        session = client.auth.get_session()
+        return session.user.id if session and session.user else None
+    except Exception:
+        return None
+
+
+# --- 로그기록 (시스템 관리자만 조회 가능, RLS) -----------------------------------
+def audit_logs(since: str, until: str, action_like: str | None = None, limit: int = 500) -> list[dict]:
+    q = (_client().table("audit_log").select("id, at, actor_id, action, target_type, target_id, detail")
+         .gte("at", since).lt("at", until).order("at", desc=True).limit(limit))
+    if action_like:
+        q = q.ilike("action", f"%{action_like}%")
+    return _run(q) or []
+
+
+def employee_no_by_user() -> dict[str, str]:
+    """user_id → 사번·관리자 계정번호 (로그기록 행위자 표시용, 볼 수 있는 계정만)."""
+    rows = _run(_client().table("employees").select("user_id, employee_no").not_.is_("user_id", "null")) or []
+    out = {r["user_id"]: r["employee_no"] for r in rows}
+    officials = _run(_client().table("officials").select("user_id, official_no")
+                     .not_.is_("user_id", "null")) or []
+    out.update({r["user_id"]: f"{r['official_no']} (관리자)" for r in officials})
+    return out

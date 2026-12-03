@@ -44,12 +44,20 @@ returns bigint language sql stable security definer set search_path = public as 
   select id from public.employees where user_id = app.app_user_id() and status = '재직'
 $$;
 
--- 현재 사용자의 기관 경로 (재직자만)
+-- 현재 사용자의 관리자(공무원) 계정 id (재직자만). 근로자 계정이면 null
+create or replace function app.my_official_id()
+returns bigint language sql stable security definer set search_path = public as $$
+  select id from public.officials where user_id = app.app_user_id() and status = '재직'
+$$;
+
+-- 현재 사용자의 기관 경로 (재직 근로자 또는 재직 관리자)
 create or replace function app.my_org_path()
 returns text language sql stable security definer set search_path = public as $$
-  select o.path
-  from public.employees e join public.organizations o on o.id = e.org_id
-  where e.user_id = app.app_user_id() and e.status = '재직'
+  select coalesce(
+    (select o.path from public.employees e join public.organizations o on o.id = e.org_id
+     where e.user_id = app.app_user_id() and e.status = '재직'),
+    (select o.path from public.officials f join public.organizations o on o.id = f.org_id
+     where f.user_id = app.app_user_id() and f.status = '재직'))
 $$;
 
 -- 경로가 관리 범위 안인지 (설계서 4.2)
@@ -64,9 +72,10 @@ returns boolean language sql immutable as $$
 $$;
 
 -- 현재 사용자가 해당 업무 영역에서 대상 기관 경로에 대한 유효 권한이 있는지 (설계서 6.3)
+-- 관리자 권한은 재직 중인 관리자(공무원) 계정에서만 효력이 있다. 근로자 계정은 권한이 있어도 무시된다.
 create or replace function app.has_scope(p_area text, p_target_path text)
 returns boolean language sql stable security definer set search_path = public as $$
-  select app.my_employee_id() is not null
+  select app.my_official_id() is not null
      and exists (
        select 1 from public.role_grants g
        where g.user_id = app.app_user_id()
@@ -79,7 +88,7 @@ $$;
 -- 해당 업무 영역 권한이 하나라도 있는지 (범위 무관)
 create or replace function app.has_any_scope(p_area text)
 returns boolean language sql stable security definer set search_path = public as $$
-  select app.my_employee_id() is not null
+  select app.my_official_id() is not null
      and exists (
        select 1 from public.role_grants g
        where g.user_id = app.app_user_id()
@@ -178,9 +187,10 @@ do $$
 declare t text;
 begin
   foreach t in array array[
-    'organizations', 'employees', 'role_grants', 'headcount_quotas',
-    'holidays', 'work_rules',
-    'leave_requests', 'leave_entitlements', 'leave_transactions',
+    'organizations', 'employees', 'officials', 'role_grants', 'headcount_quotas',
+    'holidays', 'work_rules', 'request_types',
+    'leave_requests', 'request_history', 'union_time_off', 'certificate_requests',
+    'leave_entitlements', 'leave_transactions',
     'leave_promotion', 'leave_promotion_history',
     'leave_compensation_rules', 'leave_compensation', 'leave_compensation_payments',
     'shifts', 'attendance_records',
@@ -204,12 +214,12 @@ grant select, insert, update, delete on all tables in schema public to authentic
 
 
 -- -----------------------------------------------------------------------------
--- 2. 기관·공휴일·근로조건 기준표: 로그인 사용자 조회, 시스템 권한만 쓰기
+-- 2. 기관·공휴일·근로조건 기준표·신청 유형 기준표: 로그인 사용자 조회, 시스템 권한만 쓰기
 -- -----------------------------------------------------------------------------
 do $$
 declare t text;
 begin
-  foreach t in array array['organizations', 'holidays', 'work_rules'] loop
+  foreach t in array array['organizations', 'holidays', 'work_rules', 'request_types'] loop
     execute format('drop policy if exists %I on public.%I', t || '_select', t);
     execute format('drop policy if exists %I on public.%I', t || '_insert', t);
     execute format('drop policy if exists %I on public.%I', t || '_update', t);
@@ -246,6 +256,23 @@ create policy employees_update on public.employees for update to authenticated
   with check (app.has_scope('인사복무', app.org_path(org_id)) or app.is_system_admin());
 
 
+-- 관리자(공무원) 계정 (officials)
+--    조회: 본인 행, 또는 시스템 관리자
+--    등록·수정: 시스템 관리자만. 삭제 없음 (퇴직은 status)
+drop policy if exists officials_select on public.officials;
+drop policy if exists officials_insert on public.officials;
+drop policy if exists officials_update on public.officials;
+
+create policy officials_select on public.officials for select to authenticated
+  using (user_id = app.app_user_id() or app.is_system_admin());
+
+create policy officials_insert on public.officials for insert to authenticated
+  with check (app.is_system_admin());
+
+create policy officials_update on public.officials for update to authenticated
+  using (app.is_system_admin()) with check (app.is_system_admin());
+
+
 -- -----------------------------------------------------------------------------
 -- 4. 관리자 권한 (role_grants)
 --    조회: 본인 권한, 또는 시스템 관리자
@@ -280,12 +307,14 @@ create policy headcount_quotas_all on public.headcount_quotas for all to authent
 
 
 -- -----------------------------------------------------------------------------
--- 6. 연차 신청 (leave_requests)
+-- 6. 휴가·복무 신청 (leave_requests, 모든 신청 유형 공통. 설계서 5.2.7)
 --    조회: 본인, 또는 has_scope(인사복무, 신청자 기관)
---    신청: 본인, 상태 '신청'으로만
---    취소: 본인, '신청' 상태일 때만
---    승인·반려: has_scope(인사복무, 신청자 기관). 본인 신청은 승인 불가
---    상태 전이 세부 규칙과 잔여일수 초과 차단은 03_functions 트리거가 담당
+--    신청: 본인(재직 근로자)만, 상태 '신청'으로만. 관리자 계정은 employees 에 없으므로
+--          본인 신청도, 근로자 대리 등록도 할 수 없다
+--    본인: 승인 전 취소('신청'→'취소'), 승인 후 취소 요청('승인'→'취소요청')
+--    관리자: 승인·반려, 취소요청 처리, 승인 후 취소 — has_scope(인사복무, 신청자 기관)
+--    시스템 관리자: 권한 매트릭스상 승인·개인별 상세 ✕ (인사복무 권한이 없으면 행이 보이지 않음)
+--    상태 전이·사유 필수·자격·한도·잔여일수 검사는 03_functions 트리거가 담당
 -- -----------------------------------------------------------------------------
 drop policy if exists leave_requests_select       on public.leave_requests;
 drop policy if exists leave_requests_insert       on public.leave_requests;
@@ -300,14 +329,51 @@ create policy leave_requests_insert on public.leave_requests for insert to authe
   with check (employee_id = app.my_employee_id() and status = '신청');
 
 create policy leave_requests_update_own on public.leave_requests for update to authenticated
-  using      (employee_id = app.my_employee_id() and status = '신청')
-  with check (employee_id = app.my_employee_id() and status in ('신청', '취소'));
+  using      (employee_id = app.my_employee_id() and status in ('신청', '승인'))
+  with check (employee_id = app.my_employee_id() and status in ('신청', '취소', '승인', '취소요청'));
 
 create policy leave_requests_update_admin on public.leave_requests for update to authenticated
   using      (app.has_scope('인사복무', app.employee_org_path(employee_id))
               and employee_id is distinct from app.my_employee_id())
   with check (app.has_scope('인사복무', app.employee_org_path(employee_id))
               and employee_id is distinct from app.my_employee_id());
+
+
+-- 처리 이력: 신청을 볼 수 있는 사람만 조회 (leave_requests 의 RLS 가 그대로 적용됨)
+--   추가는 트리거만, 수정·삭제 없음
+drop policy if exists request_history_select on public.request_history;
+create policy request_history_select on public.request_history for select to authenticated
+  using (exists (select 1 from public.leave_requests r where r.id = request_id));
+
+-- 근로시간면제자 지정: 본인 조회, 관할 '인사복무' 관리자 조회·등록·수정
+drop policy if exists union_time_off_select on public.union_time_off;
+drop policy if exists union_time_off_write  on public.union_time_off;
+create policy union_time_off_select on public.union_time_off for select to authenticated
+  using (employee_id = app.my_employee_id()
+         or app.has_scope('인사복무', app.employee_org_path(employee_id)));
+create policy union_time_off_write on public.union_time_off for all to authenticated
+  using      (app.has_scope('인사복무', app.employee_org_path(employee_id)))
+  with check (app.has_scope('인사복무', app.employee_org_path(employee_id)));
+
+
+-- 증명서 발급 신청 (재직·경력증명서, 설계서 5.2.8)
+--   조회: 본인, 또는 has_scope(인사복무, 신청자 기관)   ※ 시스템 관리자는 개인별 상세 ✕
+--   신청: 재직 근로자 본인만 / 취소: 본인('신청'일 때) / 발급·반려: 관할 관리자 (세부 규칙은 트리거)
+drop policy if exists certificate_requests_select       on public.certificate_requests;
+drop policy if exists certificate_requests_insert       on public.certificate_requests;
+drop policy if exists certificate_requests_update_own   on public.certificate_requests;
+drop policy if exists certificate_requests_update_admin on public.certificate_requests;
+create policy certificate_requests_select on public.certificate_requests for select to authenticated
+  using (employee_id = app.my_employee_id()
+         or app.has_scope('인사복무', app.employee_org_path(employee_id)));
+create policy certificate_requests_insert on public.certificate_requests for insert to authenticated
+  with check (employee_id = app.my_employee_id() and status = '신청');
+create policy certificate_requests_update_own on public.certificate_requests for update to authenticated
+  using      (employee_id = app.my_employee_id() and status = '신청')
+  with check (employee_id = app.my_employee_id() and status in ('신청', '취소'));
+create policy certificate_requests_update_admin on public.certificate_requests for update to authenticated
+  using      (app.has_scope('인사복무', app.employee_org_path(employee_id)))
+  with check (app.has_scope('인사복무', app.employee_org_path(employee_id)));
 
 
 -- -----------------------------------------------------------------------------

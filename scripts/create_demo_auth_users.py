@@ -17,7 +17,7 @@
   uv run python scripts/create_demo_auth_users.py --dry-run        # 무엇을 만들지 보기 (기본값)
   uv run python scripts/create_demo_auth_users.py --create         # 없는 계정만 생성 (비밀번호는 프롬프트)
   uv run python scripts/create_demo_auth_users.py --reset-password # 이미 있는 계정 비밀번호를 공통 값으로 재설정
-  uv run python scripts/create_demo_auth_users.py --verify         # 로그인 → my_profile() 사번 일치 확인
+  uv run python scripts/create_demo_auth_users.py --verify         # 로그인 → my_profile() 사번·계정 유형 확인
   끝나면 Supabase SQL Editor 에서 04_seed.sql, 05_seed_demo_workers.sql 을 다시 실행해 계정을 연결한다.
 """
 
@@ -142,11 +142,15 @@ def verify(workers_only: bool) -> int:
         try:
             client.auth.sign_in_with_password({"email": email_of(a), "password": pw})
             profile = client.rpc("my_profile").execute().data
-            ok = isinstance(profile, dict) and profile.get("employee_no") == a
+            kind = "official" if a in ADMIN_ACCOUNTS else "worker"   # 관리자·근로자 계정 분리 (설계서 4.1)
+            ok = (isinstance(profile, dict) and profile.get("employee_no") == a
+                  and profile.get("account_type") == kind)
             retired_expected = a == "demo-worker20"            # 퇴직자는 프로필이 비어야 정상
             ok = (profile is None) if retired_expected else ok
+            got = profile.get("account_type") if isinstance(profile, dict) else None
             print(f"{a:15s} {'PASS' if ok else 'FAIL'}"
-                  + (" (퇴직자: 프로필 없음)" if retired_expected and ok else ""))
+                  + (" (퇴직자: 프로필 없음)" if retired_expected and ok else f" ({'관리자' if kind == 'official' else '근로자'})")
+                  + ("" if ok or retired_expected else f" — 계정 유형 {got}, 04·05 시드를 다시 실행하세요"))
             failed += 0 if ok else 1
         except Exception as e:  # Supabase 오류 이유(예: Invalid login credentials)만. 비밀번호·토큰은 들어 있지 않다
             failed += 1

@@ -20,7 +20,7 @@ def read_setting(name: str) -> str | None:
         import streamlit as st
 
         if name in st.secrets:
-            value = str(st.secrets[name])
+            value = str(st.secrets[name]).strip() or None   # 빈 값은 설정 없음으로 보고 환경변수 확인
     except Exception:
         # secrets.toml 이 없거나 Streamlit 밖(pytest 등)에서 실행된 경우
         pass

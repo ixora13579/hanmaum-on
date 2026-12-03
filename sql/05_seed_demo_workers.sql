@@ -19,7 +19,7 @@
 -- -----------------------------------------------------------------------------
 do $$
 begin
-  if not exists (select 1 from public.employees where employee_no = 'demo-admin')
+  if not exists (select 1 from public.officials where official_no = 'demo-admin')
      or not exists (select 1 from public.employees where employee_no = 'demo-worker') then
     raise exception '04_seed 시연 데이터(demo-admin, demo-worker)가 없는 DB입니다. 운영 DB일 수 있어 실행을 중단합니다.';
   end if;
@@ -110,8 +110,8 @@ insert into public.leave_requests (employee_id, start_date, end_date, half_day, 
                                    approver_id, decided_at)
 select e.id, v.start_date::date, v.end_date::date, v.half_day, v.days, v.memo, v.status,
        case when v.status in ('승인', '반려') then (
-         select a.user_id from public.employees a
-         where a.employee_no = case
+         select a.user_id from public.officials a
+         where a.official_no = case
            when o.path = 'HQ.B.B1' then 'demo-org2'
            when o.path in ('HQ.B', 'HQ.B.B2') then 'demo-org1'
            when o.path = 'HQ' then 'demo-hq'
@@ -154,10 +154,80 @@ order by v.seq;
 
 -- demo-worker5: 승인 후 취소 시나리오 (트리거가 '취소' 거래 생성). 이미 취소됐으면 아무 일도 없다.
 update public.leave_requests r
-set status = '취소', decided_at = timestamptz '2026-06-13 09:00+09'
+set status = '승인취소', decided_at = timestamptz '2026-06-13 09:00+09', decision_reason = '근무 일정 변경 (시연)'
 from public.employees e
 where e.id = r.employee_id and e.employee_no = 'demo-worker5'
   and r.start_date = date '2026-06-15' and r.status = '승인';
+
+
+-- -----------------------------------------------------------------------------
+-- 3-1. 연차 외 복무 신청 예시 (설계서 5.2.7: 병가·공가·특별휴가·육아시간·출장·교육·조합활동)
+--      demo-worker7 은 근로시간면제자로 지정 (조합활동 신청 자격, 2026년 연 200시간·가상)
+--      사유·메모에 건강정보를 적지 않는다 (병가도 메모 없음)
+-- -----------------------------------------------------------------------------
+insert into public.union_time_off (employee_id, valid_from, valid_to, yearly_hours, memo)
+select e.id, date '2026-01-01', date '2026-12-31', 200, '시연용 근로시간면제자 지정'
+from public.employees e where e.employee_no = 'demo-worker7'
+on conflict (employee_id, valid_from) do nothing;
+
+insert into public.leave_requests (employee_id, request_type, start_date, end_date, days, hours,
+                                   start_time, end_time, place, purpose, timing, late_reason, status,
+                                   approver_id, decided_at)
+select e.id, v.request_type, v.d::date, coalesce(v.d2, v.d)::date, v.days, v.hours,
+       v.t1::time, v.t2::time, v.place, v.purpose, v.timing, v.late_reason, v.status,
+       case when v.status = '승인' then (
+         select a.user_id from public.officials a
+         where a.official_no = case
+           when o.path = 'HQ.B.B1' then 'demo-org2'
+           when o.path in ('HQ.B', 'HQ.B.B2') then 'demo-org1'
+           when o.path = 'HQ' then 'demo-hq'
+         end) end,
+       case when v.status = '승인' then (v.d::date - 2)::timestamptz + interval '10 hours' end
+from (values
+  ('demo-worker5',  '병가(유급)',          '2026-09-21', '2026-09-22', 2.0, null, null,    null,    null,           null,              '사전', null,               '승인'),
+  ('demo-worker6',  '교육',                '2026-11-10', null,         1.0, null, null,    null,    '본부 교육장',  '조리 위생 교육',  '사전', null,               '승인'),
+  ('demo-worker7',  '조합활동',            '2026-12-03', null,         0,   2.0,  '14:00', '16:00', 'B기관 회의실', '노사협의 준비',   '사전', null,               '신청'),
+  ('demo-worker9',  '출장',                '2026-12-09', null,         1.0, null, null,    null,    'B기관',        '급식 기기 점검 지원', '사전', null,           '신청'),
+  ('demo-worker3',  '공가(건강검진)',      '2026-10-07', null,         0,   4.0,  '09:00', '13:00', null,           null,              '사전', null,               '승인'),
+  ('demo-worker10', '육아시간',            '2026-11-24', null,         0,   2.0,  '16:00', '18:00', null,           null,              '사전', null,               '승인'),
+  ('demo-worker8',  '경조사휴가',          '2026-12-10', '2026-12-11', 2.0, null, null,    null,    null,           null,              '사전', null,               '신청'),
+  ('demo-worker5',  '공가(예비군·민방위)', '2026-11-20', null,         0,   4.0,  '09:00', '13:00', null,           null,              '사후', '훈련 당일 소집 통지를 받아 사전 신청하지 못함', '신청')
+) as v(employee_no, request_type, d, d2, days, hours, t1, t2, place, purpose, timing, late_reason, status)
+join public.employees e on e.employee_no = v.employee_no
+join public.organizations o on o.id = e.org_id
+where not exists (
+  select 1 from public.leave_requests r
+  where r.employee_id = e.id and r.start_date = v.d::date
+);
+
+
+-- 시간 단위 연차 예시: demo-worker3 2시간 조퇴 (8시간 = 1일 → 0.25일 차감)
+insert into public.leave_requests (employee_id, request_type, start_date, end_date, days, hours,
+                                   start_time, end_time, time_kind, timing, status, approver_id, decided_at)
+select e.id, '연차', date '2026-11-25', date '2026-11-25', 0.25, 2, time '16:00', time '18:00', '조퇴', '사전', '승인',
+       (select user_id from public.officials where official_no = 'demo-org1'), timestamptz '2026-11-24 10:00+09'
+from public.employees e
+where e.employee_no = 'demo-worker3'
+  and not exists (select 1 from public.leave_requests r where r.employee_id = e.id and r.start_date = date '2026-11-25');
+
+
+-- -----------------------------------------------------------------------------
+-- 3-2. 증명서 발급 신청 예시 (설계서 5.2.8). 발급번호 S 는 시드용 (앱 발급은 HM-연도-신청번호)
+-- -----------------------------------------------------------------------------
+insert into public.certificate_requests (employee_id, cert_type, purpose, submit_to, copies, status,
+                                         issue_no, issued_by, issued_at)
+select e.id, v.cert_type, v.purpose, v.submit_to, v.copies, v.status, v.issue_no,
+       case when v.status = '발급' then (select user_id from public.officials where official_no = 'demo-org2') end,
+       case when v.status = '발급' then timestamptz '2026-11-20 10:00+09' end
+from (values
+  ('demo-worker6', '재직증명서', '금융기관 제출', '시연은행', 1, '발급', 'HM-2026-S00001'),
+  ('demo-worker5', '경력증명서', '경력 확인',     '시연기관', 1, '신청', null)
+) as v(employee_no, cert_type, purpose, submit_to, copies, status, issue_no)
+join public.employees e on e.employee_no = v.employee_no
+where not exists (
+  select 1 from public.certificate_requests c
+  where c.employee_id = e.id and c.cert_type = v.cert_type and c.purpose = v.purpose
+);
 
 
 -- -----------------------------------------------------------------------------

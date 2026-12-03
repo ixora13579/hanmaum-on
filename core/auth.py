@@ -7,6 +7,10 @@
   로그인 뒤 public.my_profile() 로 내 정보와 권한(role_grants)을 받아 역할을 정한다.
   재직자가 아니거나 직원과 연결되지 않은 계정은 로그인할 수 없다.
 Supabase 설정이 없을 때만 시연 계정 5종으로 세션 기반 임시 로그인을 한다.
+
+계정 유형(설계서 4.1): 관리자(공무원, officials)와 근로자(공무직, employees)는 계정·화면이 완전히 분리된다.
+  근로자는 근로자 전용 페이지 묶음만, 관리자는 관리자 전용 페이지 묶음만 등록된다(app.py).
+  관리자 화면에는 개인 연가 기능이 없고, 근로자 계정의 관리자 권한은 DB 가 무시한다.
   (설정이 있으면 임시 비밀번호로는 절대 로그인되지 않는다)
 
 세션 정보는 st.session_state에만 둔다(7.3). 메뉴 숨김은 편의일 뿐이고 실제 차단은 RLS가 한다(9장).
@@ -34,44 +38,68 @@ ROLES: dict[str, str] = {
     "hq_admin": "본부 관리자",
     "org1_admin": "1차 기관 관리자",
     "org2_admin": "2차 기관 관리자",
+    "official": "관리자 (권한 없음)",
     "worker": "직원",
 }
+ADMIN_ROLES = ("system_admin", "hq_admin", "org1_admin", "org2_admin", "official")
 
-# 메뉴 키(= pages/<키>.py) → (표시 이름, 아이콘)
-MENUS: dict[str, tuple[str, str]] = {
-    "home": ("홈", ":material/home:"),
-    "notices": ("공고", ":material/campaign:"),
-    "community": ("커뮤니티", ":material/forum:"),
-    "leave": ("연가·복무", ":material/event_available:"),
-    "safety": ("안전", ":material/health_and_safety:"),
-    "employees": ("직원관리", ":material/badge:"),
-    "headcount": ("인력현황", ":material/groups:"),
-    "roles": ("권한관리", ":material/admin_panel_settings:"),
-    "settings": ("설정", ":material/settings:"),
-    "audit": ("로그기록", ":material/fact_check:"),
+# 메뉴 키 → (페이지 파일, 표시 이름, 아이콘). 키는 URL 경로로도 쓴다.
+MENUS: dict[str, tuple[str, str, str]] = {
+    # 근로자 전용 (pages/worker)
+    "my_home": ("pages/worker/home.py", "홈", ":material/home:"),
+    "my_apply": ("pages/worker/apply.py", "휴가·복무 신청", ":material/edit_calendar:"),
+    "my_requests": ("pages/worker/requests.py", "내 신청 현황", ":material/pending_actions:"),
+    "my_history": ("pages/worker/history.py", "내 이력", ":material/history:"),
+    "my_profile": ("pages/worker/profile.py", "내 인사정보", ":material/person:"),
+    # 관리자 전용 (pages/admin)
+    "admin_home": ("pages/admin/home.py", "관리자 홈", ":material/dashboard:"),
+    "approvals": ("pages/admin/approvals.py", "승인 대기", ":material/task_alt:"),
+    "requests": ("pages/admin/requests.py", "전체 신청 현황", ":material/list_alt:"),
+    "workers": ("pages/admin/workers.py", "근로자 현황", ":material/groups:"),
+    "headcount": ("pages/admin/headcount.py", "인력·통계", ":material/monitoring:"),
+    "employees": ("pages/admin/employees.py", "직원관리", ":material/badge:"),
+    "roles": ("pages/admin/roles.py", "권한관리", ":material/admin_panel_settings:"),
+    "audit": ("pages/admin/audit.py", "로그기록", ":material/fact_check:"),
+    # 공통
+    "notices": ("pages/notices.py", "공고", ":material/campaign:"),
+    "community": ("pages/community.py", "커뮤니티", ":material/forum:"),
+    "safety": ("pages/safety.py", "안전보건", ":material/health_and_safety:"),
+    "settings": ("pages/settings.py", "설정", ":material/settings:"),
 }
 
-# 설계서 9장 화면 구성 기준
-_WORKER = ["home", "notices", "community", "leave", "safety", "settings"]
-_ORG_ADMIN = _WORKER + ["employees", "headcount", "roles"]
+WORKER_MENUS = ["my_home", "my_apply", "my_requests", "my_history", "my_profile",
+                "notices", "community", "safety", "settings"]
+# 관할 근로자의 개인별 신청·승인·현황 ('인사복무' 권한이 있어야 메뉴가 생긴다)
+HR_MENUS = ("approvals", "requests", "workers", "headcount", "employees")
+_ORG_ADMIN = ["admin_home", "approvals", "requests", "workers", "headcount", "employees",
+              "notices", "community", "safety", "roles", "settings"]
 
 ROLE_MENUS: dict[str, list[str]] = {
-    "worker": _WORKER,
+    "worker": WORKER_MENUS,
     "org2_admin": _ORG_ADMIN,
     "org1_admin": _ORG_ADMIN,
     "hq_admin": _ORG_ADMIN,
-    "system_admin": list(MENUS),
+    # 권한 매트릭스: 시스템 관리자는 전체 통계·로그·권한·전체 공고. 승인·개인별 상세는 하지 않는다
+    "system_admin": ["admin_home", "headcount", "employees", "notices", "community", "safety",
+                     "roles", "audit", "settings"],
+    "official": ["admin_home", "notices", "safety", "settings"],
 }
 
 
-def menus_for(role: str) -> list[str]:
-    """역할이 볼 수 있는 메뉴 키 목록 (MENUS 정의 순서 유지)."""
-    allowed = set(ROLE_MENUS.get(role, []))
-    return [key for key in MENUS if key in allowed]
+def menus_for(role: str, areas: tuple[str, ...] | None = None) -> list[str]:
+    """역할이 볼 수 있는 메뉴 키 목록.
+
+    areas 를 주면 기관 관리자의 '인사복무' 메뉴는 그 권한이 있을 때만 남긴다.
+    근로자와 관리자 메뉴는 겹치지 않는다(공통 메뉴 제외). 화면 차단은 편의이며 최종 차단은 RLS.
+    """
+    keys = list(ROLE_MENUS.get(role, []))
+    if areas is not None and role not in ("worker", "system_admin") and "인사복무" not in areas:
+        keys = [k for k in keys if k not in HR_MENUS]
+    return keys
 
 
-def can_access(role: str, menu_key: str) -> bool:
-    return menu_key in ROLE_MENUS.get(role, [])
+def can_access(role: str, menu_key: str, areas: tuple[str, ...] | None = None) -> bool:
+    return menu_key in menus_for(role, areas)
 
 
 # ---------------------------------------------------------------------------
@@ -89,6 +117,23 @@ class User:
     must_change_password: bool = False
     privacy_ack: bool = True
     source: str = "demo"           # "supabase" | "demo"
+    employee_id: int | None = None
+    hire_date: str | None = None   # ISO 날짜 (연차 일수 계산용)
+    areas: tuple[str, ...] = ()    # 유효 권한의 업무 영역 (예: '인사복무', '소통')
+    grants: tuple[tuple[str, str, str], ...] = ()   # (업무 영역, 기준 경로, 범위 방식)
+    account_type: str = "worker"   # "worker"(공무직, employees) | "official"(공무원 관리자, officials)
+    job_type: str | None = None
+
+    @property
+    def is_official(self) -> bool:
+        return self.account_type == "official"
+
+    def has_area(self, area: str) -> bool:
+        return area in self.areas
+
+    def scopes_for(self, area: str) -> list[tuple[str, str]]:
+        """해당 업무 영역의 (기준 경로, 범위 방식) 목록. 화면 선택지용이며 최종 판단은 RLS."""
+        return [(path, mode) for a, path, mode in self.grants if a == area]
 
     @property
     def role_label(self) -> str:
@@ -122,11 +167,21 @@ DEMO_PASSWORD = "demo1234"
 DEMO_USERS: dict[str, User] = {
     u.employee_no: u
     for u in [
-        User("demo-admin", "정관리", "A기관", "HQ.A", "system_admin", "HQ", "subtree"),
-        User("demo-hq", "한본부", "본부", "HQ", "hq_admin", "HQ", "self"),
-        User("demo-org1", "박일차", "B기관", "HQ.B", "org1_admin", "HQ.B", "subtree"),
-        User("demo-org2", "최이차", "B-1기관", "HQ.B.B1", "org2_admin", "HQ.B.B1", "self"),
-        User("demo-worker", "김현장", "B-1기관", "HQ.B.B1", "worker"),
+        User("demo-admin", "정관리", "A기관", "HQ.A", "system_admin", "HQ", "subtree",
+             areas=("시스템",), grants=(("시스템", "HQ", "subtree"),), account_type="official"),
+        User("demo-hq", "한본부", "본부", "HQ", "hq_admin", "HQ", "self",
+             areas=("소통", "안전", "인사복무"), account_type="official",
+             grants=(("인사복무", "HQ", "self"), ("소통", "HQ", "self"), ("안전", "HQ", "self"))),
+        User("demo-org1", "박일차", "B기관", "HQ.B", "org1_admin", "HQ.B", "subtree",
+             areas=("급여", "소통", "안전", "인사복무"), account_type="official",
+             grants=(("인사복무", "HQ.B", "subtree"), ("소통", "HQ.B", "subtree"),
+                     ("안전", "HQ.B", "subtree"), ("급여", "HQ.B", "subtree"))),
+        User("demo-org2", "최이차", "B-1기관", "HQ.B.B1", "org2_admin", "HQ.B.B1", "self",
+             areas=("소통", "안전", "인사복무"), account_type="official",
+             grants=(("인사복무", "HQ.B.B1", "self"), ("소통", "HQ.B.B1", "self"),
+                     ("안전", "HQ.B.B1", "self"))),
+        User("demo-worker", "김현장", "B-1기관", "HQ.B.B1", "worker",
+             hire_date="2023-03-01", job_type="시설관리원"),
     ]
 }
 
@@ -151,6 +206,13 @@ def password_problem(pw: str) -> str | None:
 _ADMIN_BY_DEPTH = {0: "hq_admin", 1: "org1_admin", 2: "org2_admin"}
 
 
+def path_in_scope(target: str | None, scope: str | None, mode: str | None) -> bool:
+    """sql/02_rls.sql app.path_in_scope 와 같은 규칙 (화면 선택지용, 최종 판단은 RLS)."""
+    if not target or not scope:
+        return False
+    return target == scope or (mode == "subtree" and target.startswith(scope + "."))
+
+
 def role_from_grants(grants: list[dict]) -> tuple[str, str | None, str | None]:
     """유효 권한 목록 → (역할, 관리 범위 경로, 범위 방식).
 
@@ -173,7 +235,16 @@ def role_from_grants(grants: list[dict]) -> tuple[str, str | None, str | None]:
 
 
 def user_from_profile(profile: dict) -> User:
-    role, scope_path, scope_mode = role_from_grants(profile.get("grants") or [])
+    """my_profile() 결과 → User.
+
+    근로자 계정은 관리자 권한이 있어도 무시하고 항상 직원 역할 (DB 도 같은 규칙, sql/02_rls.sql has_scope).
+    관리자 계정은 권한에 따라 역할을 정하고, 권한이 없으면 'official'(권한 없음).
+    """
+    account_type = "official" if profile.get("account_type") == "official" else "worker"
+    grants = (profile.get("grants") or []) if account_type == "official" else []
+    role, scope_path, scope_mode = role_from_grants(grants)
+    if account_type == "official" and role == "worker":
+        role = "official"
     return User(
         employee_no=profile["employee_no"],
         name=profile["name"],
@@ -185,6 +256,13 @@ def user_from_profile(profile: dict) -> User:
         must_change_password=bool(profile.get("must_change_password")),
         privacy_ack=bool(profile.get("privacy_notice_ack")),
         source="supabase",
+        employee_id=profile.get("employee_id"),
+        hire_date=profile.get("hire_date"),
+        areas=tuple(sorted({g["area"] for g in grants if g.get("area")})),
+        grants=tuple((g["area"], g["scope_path"], g.get("scope_mode") or "self")
+                     for g in grants if g.get("area") and g.get("scope_path")),
+        account_type=account_type,
+        job_type=profile.get("job_type"),
     )
 
 
@@ -220,7 +298,7 @@ def _authenticate_supabase(employee_no: str, password: str) -> Login | None:
     except Exception as e:
         _sign_out_quietly(client)
         raise LoginUnavailable(type(e).__name__) from e
-    if not isinstance(profile, dict):                       # 퇴직자 또는 직원 미연결 계정
+    if not isinstance(profile, dict):                       # 퇴직자 또는 근로자·관리자 미연결 계정
         _sign_out_quietly(client)
         return None
     return Login(user_from_profile(profile), client)
@@ -272,7 +350,10 @@ def _state():
 
 def current_user() -> User | None:
     data = _state().get("user")
-    return User(**data) if data else None
+    if not data:
+        return None
+    return User(**{**data, "areas": tuple(data.get("areas") or ()),
+                   "grants": tuple(tuple(g) for g in data.get("grants") or ())})
 
 
 def _save_user(user: User) -> None:

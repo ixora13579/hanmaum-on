@@ -14,7 +14,7 @@ from __future__ import annotations
 import calendar
 from collections.abc import Iterable
 from dataclasses import dataclass, field
-from datetime import date, timedelta
+from datetime import date, time, timedelta
 from decimal import ROUND_DOWN, Decimal, InvalidOperation
 
 # =============================================================================
@@ -48,6 +48,9 @@ class InvalidTransition(LeaveRuleError):
 
 MON_FRI = frozenset({0, 1, 2, 3, 4})  # date.weekday(): 월=0 … 일=6
 HALF = Decimal("0.5")
+# 일수 최소 단위: 1시간 = 1/8일 (시간 단위 연차, 근로조건 기준표 hours_per_day = 8)
+HOURS_PER_DAY = 8
+DAY_UNIT = Decimal(1) / HOURS_PER_DAY
 
 
 @dataclass(frozen=True)
@@ -164,13 +167,13 @@ def _days(start: date, end: date) -> Iterable[date]:
 
 
 def to_days(value) -> Decimal:
-    """일수를 Decimal 로 바꾸고 0.5일 단위인지 검사한다."""
+    """일수를 Decimal 로 바꾸고 1시간(0.125일) 단위인지 검사한다. 반차는 0.5, 시간 단위 연차는 0.125 배수."""
     try:
         d = value if isinstance(value, Decimal) else Decimal(str(value))
     except (InvalidOperation, ValueError) as e:
         raise InvalidInput(f"일수 형식이 올바르지 않습니다: {value!r}") from e
-    if not d.is_finite() or (d / HALF) != (d / HALF).to_integral_value():
-        raise InvalidInput(f"일수는 0.5일 단위여야 합니다: {value!r}")
+    if not d.is_finite() or (d / DAY_UNIT) != (d / DAY_UNIT).to_integral_value():
+        raise InvalidInput(f"일수는 1시간(0.125일) 단위여야 합니다: {value!r}")
     return d
 
 
@@ -379,7 +382,23 @@ def correction(days, leave_year: int, reason_code: str) -> LeaveTransaction:
 # 4. 연차 신청·상태 전이 (설계서 5.2 "상태") — sql/03_functions.sql 과 같은 규칙
 # =============================================================================
 
-REQUEST_STATUSES = ("신청", "승인", "반려", "취소")
+REQUEST_STATUSES = ("신청", "승인", "반려", "취소", "취소요청", "승인취소")
+
+# (현재, 다음) → (처리 주체, 사유 필수). sql/03_functions.sql guard_leave_request 와 같은 규칙 (설계서 5.2.7)
+#   신청 → 취소     : 근로자 본인 (승인 전 취소)
+#   승인 → 취소요청 : 근로자 본인 (승인 후 취소 요청, 사유 필수)
+#   신청 → 승인/반려, 취소요청 → 승인취소/승인(취소요청 반려), 승인 → 승인취소 : 관할 관리자
+TRANSITIONS: dict[tuple[str, str], tuple[str, bool]] = {
+    ("신청", "취소"): ("owner", False),
+    ("승인", "취소요청"): ("owner", True),
+    ("신청", "승인"): ("approver", False),
+    ("신청", "반려"): ("approver", True),
+    ("취소요청", "승인취소"): ("approver", False),
+    ("취소요청", "승인"): ("approver", True),
+    ("승인", "승인취소"): ("approver", True),
+}
+# 연차 차감이 유지되는 상태 (취소요청은 아직 승인 상태)
+ACTIVE_USE_STATUSES = ("승인", "취소요청")
 
 
 def validate_leave_request(profile: EmployeeProfile, start: date, end: date,
@@ -394,33 +413,41 @@ def validate_leave_request(profile: EmployeeProfile, start: date, end: date,
     return days
 
 
-def next_request_status(current: str, new: str, *, is_owner: bool, is_approver: bool) -> str:
-    """허용되는 상태 전이인지 검사한다.
-
-    신청 → 취소      : 본인
-    신청 → 승인/반려 : 관리 범위 관리자 (본인 신청 제외)
-    승인 → 취소      : 관리 범위 관리자 (승인 후 취소, 본인 제외)
-    """
+def next_request_status(current: str, new: str, *, is_owner: bool, is_approver: bool,
+                        reason: str | None = None) -> str:
+    """허용되는 상태 전이인지 검사한다 (TRANSITIONS). 본인 신청은 본인이 처리(승인 등)할 수 없다."""
     if current not in REQUEST_STATUSES or new not in REQUEST_STATUSES:
         raise InvalidInput(f"알 수 없는 상태입니다: {current} → {new}")
-    if current == "신청" and new == "취소" and is_owner:
-        return new
-    if current == "신청" and new in ("승인", "반려") and is_approver and not is_owner:
-        return new
-    if current == "승인" and new == "취소" and is_approver and not is_owner:
-        return new
-    raise InvalidTransition(f"허용되지 않는 상태 변경입니다 ({current} → {new})")
+    rule = TRANSITIONS.get((current, new))
+    if rule is None:
+        raise InvalidTransition(f"허용되지 않는 상태 변경입니다 ({current} → {new})")
+    actor, needs_reason = rule
+    if actor == "owner" and not is_owner:
+        raise InvalidTransition(f"본인만 할 수 있습니다 ({current} → {new})")
+    if actor == "approver" and (is_owner or not is_approver):
+        raise InvalidTransition(f"관할 관리자만 할 수 있습니다 ({current} → {new})")
+    if needs_reason and not (reason or "").strip():
+        raise InvalidInput(f"사유를 입력하세요 ({current} → {new})")
+    return new
 
 
 def transaction_for_status_change(request_id: int, start: date, days, old: str | None, new: str,
                                   on: date | None = None) -> LeaveTransaction | None:
-    """상태 변경에 따라 생길 거래. 승인 → '사용'(−), 승인 후 취소 → '취소'(+)."""
+    """연차 상태 변경에 따라 생길 거래. 승인 → '사용'(−), 승인 후 취소(승인취소) → '취소'(+)."""
     d = to_days(days)
-    if new == "승인" and old != "승인":
+    if new == "승인" and old not in ACTIVE_USE_STATUSES:
         return make_transaction("사용", -d, leave_year_of(start), source_id=request_id, transaction_date=on)
-    if old == "승인" and new == "취소":
+    if old in ACTIVE_USE_STATUSES and new in ("승인취소", "취소"):
         return make_transaction("취소", d, leave_year_of(start), source_id=request_id, transaction_date=on)
     return None
+
+
+def hours_between(start: time, end: time) -> Decimal:
+    """시간 단위 신청의 사용 시간 (0.5시간 단위로 내림). 종료가 시작보다 늦어야 한다."""
+    minutes = (end.hour * 60 + end.minute) - (start.hour * 60 + start.minute)
+    if minutes <= 0:
+        raise InvalidInput("종료 시각이 시작 시각보다 늦어야 합니다")
+    return Decimal(minutes // 30) / 2
 
 
 # =============================================================================
@@ -578,3 +605,27 @@ def next_promotion_status(current: str, new: str) -> str:
     if new not in PROMOTION_FLOW[current]:
         raise InvalidTransition(f"허용되지 않는 사용촉진 상태 변경입니다 ({current} → {new})")
     return new
+
+
+# =============================================================================
+# 7. 연차 사용률 (관리자 통계, 설계서 5.2.4) — 거래 이력 합계로만 계산
+# =============================================================================
+def usage_summary(transactions: Iterable[dict]) -> dict[str, Decimal]:
+    """거래 행(dict: transaction_type, days) → 발생·사용·잔여·사용률.
+
+    발생 = 발생 + 이월, 사용 = −(사용) − 취소(승인 후 취소로 되돌린 일수),
+    잔여 = 전체 합계, 사용률 = 사용 / 발생 (발생이 0이면 0).
+    """
+    granted = used = total = Decimal(0)
+    for t in transactions:
+        d = to_days(t["days"])
+        kind = t["transaction_type"]
+        total += d
+        if kind in ("발생", "이월"):
+            granted += d
+        elif kind == "사용":
+            used -= d
+        elif kind == "취소":
+            used -= d
+    rate = (used / granted) if granted > 0 else Decimal(0)
+    return {"granted": granted, "used": used, "remaining": total, "rate": rate}

@@ -11,6 +11,10 @@
 --   (이메일 = 사번@hanmaum.local, 설계서 4.4)
 --   계정이 아직 없어도 이 파일은 실행된다. 그 경우 직원은 계정 연결 없이(user_id null) 들어가고
 --   관리자 권한·공고 작성자 연결은 건너뛴다. 계정을 만든 뒤 이 파일을 한 번 더 실행하면 연결된다.
+--
+-- 계정 분리 (설계서 4.1): demo-admin·demo-hq·demo-org1·demo-org2 는 관리자(공무원) 계정이라 officials 에,
+--   demo-worker 는 근로자(공무직)라 employees 에 넣는다. 관리자에게는 연가·복무 데이터가 없다.
+--   이전 버전에서 관리자를 employees 에 넣었던 DB 는 2-0 단계가 자동으로 정리한다.
 -- =============================================================================
 
 
@@ -57,7 +61,61 @@ on conflict (path) do update set name = excluded.name;
 
 
 -- -----------------------------------------------------------------------------
--- 2. 직원 마스터: 시연 계정 5명 + 가상 직원 11명
+-- 2-0. (이전 버전 DB 정리) 관리자 시연 계정을 근로자 명부에서 분리
+--      관리자 4명의 근로자 행과 연가·복무 데이터(발생·거래·신청 등)를 지운다. 권한(role_grants)은 유지.
+--      정리할 것이 없으면 아무 일도 하지 않는다.
+-- -----------------------------------------------------------------------------
+do $$
+declare
+  ids bigint[];
+begin
+  select array_agg(id) into ids from public.employees
+  where employee_no in ('demo-admin', 'demo-hq', 'demo-org1', 'demo-org2');
+  if ids is null then
+    return;
+  end if;
+  alter table public.request_history disable trigger trg_block_change;
+  delete from public.request_history
+    where request_id in (select id from public.leave_requests where employee_id = any (ids));
+  alter table public.request_history enable trigger trg_block_change;
+  delete from public.leave_transactions where employee_id = any (ids);
+  delete from public.leave_requests where employee_id = any (ids);
+  delete from public.leave_entitlements where employee_id = any (ids);
+  delete from public.leave_promotion_history
+    where promotion_id in (select id from public.leave_promotion where employee_id = any (ids));
+  delete from public.leave_promotion where employee_id = any (ids);
+  delete from public.leave_compensation_payments
+    where compensation_id in (select id from public.leave_compensation where employee_id = any (ids));
+  delete from public.leave_compensation where employee_id = any (ids);
+  delete from public.shifts where employee_id = any (ids);
+  delete from public.attendance_records where employee_id = any (ids);
+  delete from public.safety_training_completions where employee_id = any (ids);
+  delete from public.union_time_off where employee_id = any (ids);
+  delete from public.employees where id = any (ids);
+  raise notice '관리자 시연 계정 %명을 근로자 명부에서 분리했습니다', array_length(ids, 1);
+end $$;
+
+
+-- -----------------------------------------------------------------------------
+-- 2-1. 관리자(공무원) 계정 4명. 계정번호·이름·소속 기관만 (연가 정보 없음)
+-- -----------------------------------------------------------------------------
+insert into public.officials (official_no, name, org_id, must_change_password, user_id)
+select v.official_no, v.name, o.id, false,
+       (select u.id from auth.users u where lower(u.email) = lower(v.official_no) || '@hanmaum.local')
+from (values
+  ('demo-admin', '정관리', 'HQ.A'),
+  ('demo-hq',    '한본부', 'HQ'),
+  ('demo-org1',  '박일차', 'HQ.B'),
+  ('demo-org2',  '최이차', 'HQ.B.B1')
+) as v(official_no, name, org_path)
+join public.organizations o on o.path = v.org_path
+on conflict (official_no) do update
+  set user_id = coalesce(excluded.user_id, public.officials.user_id)
+  where public.officials.user_id is distinct from coalesce(excluded.user_id, public.officials.user_id);
+
+
+-- -----------------------------------------------------------------------------
+-- 2. 직원(근로자) 마스터: 시연 근로자 1명 + 가상 직원 10명
 --    사번·이름·기관·직종·입사일만 저장 (민감정보 없음)
 --    시연 계정은 auth.users 의 '사번@hanmaum.local' 계정과 자동 연결
 -- -----------------------------------------------------------------------------
@@ -68,10 +126,6 @@ select v.employee_no, v.name, o.id, v.job_type, v.hire_date::date, v.status, v.r
        (select u.id from auth.users u where lower(u.email) = lower(v.employee_no) || '@hanmaum.local')
 from (values
   -- 시연 계정 (설계서 12.1: 비밀번호 변경 막음 → must_change_password false)
-  ('demo-admin',  '정관리', 'HQ.A',    '행정실무원', '2015-03-01', '재직', null,         false),
-  ('demo-hq',     '한본부', 'HQ',      '행정실무원', '2018-03-01', '재직', null,         false),
-  ('demo-org1',   '박일차', 'HQ.B',    '행정실무원', '2020-03-01', '재직', null,         false),
-  ('demo-org2',   '최이차', 'HQ.B.B1', '행정실무원', '2021-03-01', '재직', null,         false),
   ('demo-worker', '김현장', 'HQ.B.B1', '시설관리원', '2023-03-01', '재직', null,         false),
   -- 가상 직원 (로그인 계정 없음)
   ('E2026001',    '이가람', 'HQ.B.B1', '조리원',     '2026-06-01', '재직', null,         true),
@@ -92,10 +146,10 @@ on conflict (employee_no) do update
 
 
 -- -----------------------------------------------------------------------------
--- 3. 관리자 권한 (설계서 4.2 예시와 같은 범위). 계정이 있는 시연 관리자만.
+-- 3. 관리자 권한 (설계서 4.2 예시와 같은 범위). 계정이 있는 시연 관리자(officials)만.
 -- -----------------------------------------------------------------------------
 insert into public.role_grants (user_id, area, scope_path, scope_mode, memo)
-select e.user_id, v.area, v.scope_path, v.scope_mode, '시연 계정'
+select f.user_id, v.area, v.scope_path, v.scope_mode, '시연 계정'
 from (values
   ('demo-admin', '시스템',   'HQ',      'subtree'),
   ('demo-hq',    '인사복무', 'HQ',      'self'),
@@ -108,9 +162,9 @@ from (values
   ('demo-org2',  '인사복무', 'HQ.B.B1', 'self'),
   ('demo-org2',  '소통',     'HQ.B.B1', 'self'),
   ('demo-org2',  '안전',     'HQ.B.B1', 'self')
-) as v(employee_no, area, scope_path, scope_mode)
-join public.employees e on e.employee_no = v.employee_no
-where e.user_id is not null
+) as v(official_no, area, scope_path, scope_mode)
+join public.officials f on f.official_no = v.official_no
+where f.user_id is not null
 on conflict (user_id, area, scope_path) do nothing;
 
 
@@ -160,6 +214,7 @@ from (values
   ('workdays',             '["월","화","수","목","금"]',    '기본 소정근로일'),
   ('public_holiday_off',   'true',                          '공휴일을 휴무일로 보고 연차 차감에서 제외'),
   ('half_day_unit',        '0.5',                           '반차 차감 단위(일)'),
+  ('hours_per_day',        '8',                             '하루 소정근로시간. 시간 단위 연차 8시간 = 1일 차감'),
   ('leave_memo_notice',    '"사유에 건강 정보 등 민감한 내용을 적지 마세요."', '연차 신청 메모 안내 문구')
 ) as v(key, value, description)
 where not exists (
@@ -177,10 +232,6 @@ insert into public.leave_entitlements (employee_id, leave_year, leave_type, gran
 select e.id, 2026, '연차', v.days, v.grant_date::date, v.grant_date::date,
        (v.grant_date::date + interval '1 year' - interval '1 day')::date, 'v1-시연'
 from (values
-  ('demo-admin',  20.0, '2026-03-01'),   -- 11년차: 15 + 5
-  ('demo-hq',     18.0, '2026-03-01'),   -- 8년차: 15 + 3
-  ('demo-org1',   17.0, '2026-03-01'),   -- 6년차: 15 + 2
-  ('demo-org2',   17.0, '2026-03-01'),   -- 5년차: 15 + 2 (설계서 예시)
   ('demo-worker', 16.0, '2026-03-01'),   -- 3년차: 15 + 1 (설계서 예시)
   ('E2026001',     5.0, '2026-11-01'),   -- 1년 미만, 개근 5개월 (설계서 예시)
   ('E2025001',    15.0, '2026-03-01'),   -- 1년 (설계서 예시)
@@ -200,7 +251,7 @@ on conflict (employee_id, leave_year, leave_type) do nothing;
 --   대기 1건: 설계서 예시 2026-12-24(목)~12-28(월), 성탄절·주말 제외 2일
 insert into public.leave_requests (employee_id, start_date, end_date, days, memo, status, approver_id, decided_at)
 select e.id, v.start_date::date, v.end_date::date, v.days, v.memo, v.status,
-       case when v.status = '승인' then (select user_id from public.employees where employee_no = 'demo-org2') end,
+       case when v.status = '승인' then (select user_id from public.officials where official_no = 'demo-org2') end,
        case when v.status = '승인' then timestamptz '2026-04-03 10:00+09' end
 from (values
   ('demo-worker', '2026-04-10', '2026-04-10', 1.0, '개인 용무', '승인'),
@@ -231,7 +282,7 @@ where not exists (
 insert into public.notices (type, title, body, link_url, is_global, pinned, start_at, end_at, author_id, display_name)
 select v.type, v.title, v.body, v.link_url, v.is_global, v.pinned,
        v.start_at::timestamptz, v.end_at::timestamptz,
-       (select user_id from public.employees where employee_no = v.author_no),
+       (select user_id from public.officials where official_no = v.author_no),
        v.display_name
 from (values
   ('전체',   '한마음ON 시범 운영 안내',
@@ -270,7 +321,7 @@ on conflict (notice_id, org_id) do nothing;
 insert into public.safety_trainings (org_id, title, description, link_url, start_date, due_date, created_by)
 select (select id from public.organizations where path = v.org_path),
        v.title, v.description, v.link_url, v.start_date::date, v.due_date::date,
-       (select user_id from public.employees where employee_no = v.author_no)
+       (select user_id from public.officials where official_no = v.author_no)
 from (values
   (null,   '2026년 하반기 정기 안전보건교육', '전 직원 대상 정기 안전보건교육입니다. (가상)',
    'https://www.kosha.or.kr', '2026-10-01', '2026-12-31', 'demo-admin'),
@@ -282,7 +333,7 @@ where not exists (select 1 from public.safety_trainings t where t.title = v.titl
 -- demo-worker 는 정기 교육 이수 완료, B기관 교육은 미이수 상태로 둔다
 insert into public.safety_training_completions (training_id, employee_id, completed_at, confirmed_by)
 select t.id, e.id, timestamptz '2026-11-20 14:00+09',
-       (select user_id from public.employees where employee_no = 'demo-org2')
+       (select user_id from public.officials where official_no = 'demo-org2')
 from public.safety_trainings t
 join public.employees e on e.employee_no = 'demo-worker'
 where t.title = '2026년 하반기 정기 안전보건교육'
@@ -290,7 +341,42 @@ on conflict (training_id, employee_id) do nothing;
 
 
 -- -----------------------------------------------------------------------------
+-- 10. (이전 버전 DB 정리) 신청 상태·처리 이력 맞추기 (설계서 5.2.7)
+--     승인 후 취소였던 '취소'(사용 후 '취소' 거래가 있는 건) → '승인취소'
+--     처리 이력이 없는 신청에 기본 이력을 채운다. 이미 있으면 아무 일도 하지 않는다.
+-- -----------------------------------------------------------------------------
+alter table public.leave_requests disable trigger trg_request_history;
+update public.leave_requests r set status = '승인취소'
+where r.status = '취소'
+  and exists (select 1 from public.leave_transactions t
+              where t.transaction_type = '취소' and t.source_id = r.id);
+alter table public.leave_requests enable trigger trg_request_history;
+
+insert into public.request_history (request_id, from_status, to_status, actor_id, actor_kind, reason, at)
+select r.id, null, '신청', e.user_id, '근로자', null, r.created_at
+from public.leave_requests r join public.employees e on e.id = r.employee_id
+where not exists (select 1 from public.request_history h where h.request_id = r.id);
+
+insert into public.request_history (request_id, from_status, to_status, actor_id, actor_kind, reason, at)
+select r.id, '신청', case when r.status = '승인취소' then '승인' else r.status end,
+       case when r.status = '취소' then e.user_id else r.approver_id end,
+       case when r.status = '취소' then '근로자' else '관리자' end,
+       r.decision_reason, coalesce(r.decided_at, r.updated_at)
+from public.leave_requests r join public.employees e on e.id = r.employee_id
+where r.status <> '신청'
+  and not exists (select 1 from public.request_history h where h.request_id = r.id and h.to_status <> '신청');
+
+insert into public.request_history (request_id, from_status, to_status, actor_id, actor_kind, reason, at)
+select r.id, '승인', '승인취소', r.approver_id, '관리자', r.decision_reason, coalesce(r.decided_at, r.updated_at)
+from public.leave_requests r
+where r.status = '승인취소'
+  and not exists (select 1 from public.request_history h where h.request_id = r.id and h.to_status = '승인취소');
+
+
+-- -----------------------------------------------------------------------------
 -- 확인용: 아래를 실행하면 시연 계정 연결 상태를 볼 수 있다.
---   select employee_no, name, user_id is not null as 계정연결 from public.employees
---   where employee_no like 'demo-%' order by employee_no;
+--   select '근로자' as 구분, employee_no as 번호, user_id is not null as 계정연결 from public.employees
+--   where employee_no like 'demo-%'
+--   union all
+--   select '관리자', official_no, user_id is not null from public.officials order by 1, 2;
 -- -----------------------------------------------------------------------------

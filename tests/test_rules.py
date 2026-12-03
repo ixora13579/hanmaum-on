@@ -239,7 +239,7 @@ def test_valid_transactions(tx_type, days, reason):
         ("이월", 1, "  ", "사유"),
         ("소멸", -1, None, "사유"),
         ("지급", 1, None, "알 수 없는"),
-        ("사용", "-0.3", None, "0.5일 단위"),
+        ("사용", "-0.3", None, "0.125일"),
     ],
 )
 def test_invalid_transactions_are_rejected(tx_type, days, reason, msg):
@@ -308,34 +308,57 @@ def test_request_with_no_entitlement_is_blocked():
         ("신청", "취소", True, False),
         ("신청", "승인", False, True),
         ("신청", "반려", False, True),
-        ("승인", "취소", False, True),
+        ("승인", "취소요청", True, False),
+        ("취소요청", "승인취소", False, True),
+        ("취소요청", "승인", False, True),
+        ("승인", "승인취소", False, True),
     ],
 )
 def test_allowed_status_transitions(current, new, owner, approver):
-    assert r.next_request_status(current, new, is_owner=owner, is_approver=approver) == new
+    assert r.next_request_status(current, new, is_owner=owner, is_approver=approver, reason="사유") == new
 
 
 @pytest.mark.parametrize(
     "current, new, owner, approver",
     [
-        ("신청", "승인", True, True),    # 본인 신청 셀프 승인
+        ("신청", "승인", True, True),      # 본인 신청 셀프 승인
         ("신청", "승인", True, False),
-        ("승인", "취소", True, False),   # 승인 후에는 본인이 취소 못 함
+        ("승인", "취소", True, False),     # 승인 후에는 바로 취소 못 함 (취소요청)
+        ("승인", "승인취소", True, False),  # 근로자가 직접 승인취소 못 함
+        ("취소요청", "승인취소", True, True),
         ("반려", "승인", False, True),
         ("취소", "신청", True, False),
         ("승인", "반려", False, True),
+        ("승인", "취소요청", False, True),  # 관리자가 근로자 대신 취소요청 못 함
     ],
 )
 def test_forbidden_status_transitions(current, new, owner, approver):
     with pytest.raises(InvalidTransition):
-        r.next_request_status(current, new, is_owner=owner, is_approver=approver)
+        r.next_request_status(current, new, is_owner=owner, is_approver=approver, reason="사유")
+
+
+@pytest.mark.parametrize("current, new, owner", [("신청", "반려", False), ("승인", "취소요청", True),
+                                                 ("취소요청", "승인", False), ("승인", "승인취소", False)])
+def test_reason_required_transitions(current, new, owner):
+    with pytest.raises(r.InvalidInput, match="사유"):
+        r.next_request_status(current, new, is_owner=owner, is_approver=not owner, reason=" ")
+
+
+def test_hours_between():
+    from datetime import time
+    assert r.hours_between(time(14, 0), time(16, 0)) == D(2)
+    assert r.hours_between(time(9, 0), time(13, 45)) == D("4.5")
+    with pytest.raises(r.InvalidInput):
+        r.hours_between(time(10, 0), time(9, 0))
 
 
 def test_status_change_creates_matching_transactions():
     use = r.transaction_for_status_change(7, date(2026, 12, 24), 2, "신청", "승인")
     assert (use.transaction_type, use.days, use.leave_year, use.source_id) == ("사용", D(-2), 2026, 7)
-    back = r.transaction_for_status_change(7, date(2026, 12, 24), 2, "승인", "취소")
+    back = r.transaction_for_status_change(7, date(2026, 12, 24), 2, "취소요청", "승인취소")
     assert (back.transaction_type, back.days) == ("취소", D(2))
+    assert r.transaction_for_status_change(7, date(2026, 12, 24), 2, "승인", "취소요청") is None
+    assert r.transaction_for_status_change(7, date(2026, 12, 24), 2, "취소요청", "승인") is None
     assert r.transaction_for_status_change(7, date(2026, 12, 24), 2, "신청", "반려") is None
     assert r.transaction_for_status_change(7, date(2026, 12, 24), 2, "신청", "취소") is None
 
@@ -456,10 +479,15 @@ def test_promotion_status_flow():
 # =============================================================================
 
 
-@pytest.mark.parametrize("value", ["0.3", "abc", "NaN", 1.25])
-def test_to_days_rejects_non_half_units(value):
+@pytest.mark.parametrize("value", ["0.3", "abc", "NaN", 1.2, "0.0625"])
+def test_to_days_rejects_non_hour_units(value):
     with pytest.raises(InvalidInput):
         r.to_days(value)
+
+
+def test_to_days_accepts_hour_units():
+    # 시간 단위 연차: 1시간 = 0.125일, 2시간 = 0.25일, 6시간 = 0.75일
+    assert r.to_days("0.125") == D("0.125") and r.to_days(0.25) == D("0.25") and r.to_days("14.75") == D("14.75")
 
 
 def test_work_pattern_must_have_valid_days():

@@ -1,6 +1,6 @@
 -- =============================================================================
 -- 한마음ON  01_tables.sql  —  테이블·제약조건·인덱스 (설계서 6.1, 6.2)
--- 실행 순서: 01_tables → 02_rls → 03_functions → 04_seed  (Supabase SQL Editor)
+-- 실행 순서: 01_tables → 02_rls → 03_functions → 04_seed → 05_seed_demo_workers  (Supabase SQL Editor)
 -- 여러 번 실행해도 안전하도록 if not exists 를 사용한다.
 --
 -- 개인정보 원칙 (설계서 2장, 7장)
@@ -72,6 +72,25 @@ create table if not exists public.employees (
 );
 create index if not exists employees_org_idx    on public.employees (org_id);
 create index if not exists employees_status_idx on public.employees (status);
+
+-- 관리자 계정 (공무원). 근로자(공무직) 명부인 employees 와 완전히 분리한다.
+--   공무원 개인 연가는 별도 시스템에서 관리하므로 연가·복무 데이터를 두지 않는다.
+--   관리자 권한(role_grants)은 이 테이블의 재직 계정에만 부여할 수 있다 (03_functions 트리거).
+--   한 로그인 계정은 employees 와 officials 중 한 곳에만 연결된다 (03_functions 트리거).
+create table if not exists public.officials (
+    id                     bigint generated always as identity primary key,
+    user_id                uuid        unique references auth.users (id) on delete set null,
+    official_no            text        not null unique
+                                       check (official_no ~ '^[A-Za-z0-9-]{3,20}$'),   -- 관리자 계정번호
+    name                   text        not null check (char_length(name) between 1 and 50),
+    org_id                 bigint      not null references public.organizations (id),
+    status                 text        not null default '재직' check (status in ('재직', '퇴직')),
+    must_change_password   boolean     not null default true,
+    privacy_notice_ack_at  timestamptz,
+    created_at             timestamptz not null default now(),
+    updated_at             timestamptz not null default now()
+);
+create index if not exists officials_org_idx on public.officials (org_id);
 
 -- 관리자 권한 = 업무 영역 + 기준 기관 경로 + 범위 방식 (설계서 4.2)
 create table if not exists public.role_grants (
@@ -158,6 +177,196 @@ create table if not exists public.leave_requests (
 create index if not exists leave_requests_employee_idx on public.leave_requests (employee_id, start_date);
 create index if not exists leave_requests_status_idx   on public.leave_requests (status);
 
+-- -----------------------------------------------------------------------------
+-- 3-1. 휴가·복무 신청 통합 (설계서 5.2.7)
+--   모든 유형(연가·법정/약정휴가·특별휴가·병가·공가·육아시간·출장·교육·조합활동·기타)을
+--   근로자가 직접 신청하고 관리자가 승인·반려한다. 신청 테이블은 leave_requests 하나를 쓴다.
+--   유형별 단위·차감·증빙·자격·한도는 아래 기준표(설정값)로 관리한다. 수치는 시연용 가상 기준이며
+--   실제 운영에서는 단체협약·취업규칙을 확인해 정한다.
+-- -----------------------------------------------------------------------------
+create table if not exists public.request_types (
+    code             text         primary key,
+    category         text         not null check (category in (
+                                    '연가', '법정·약정휴가', '특별휴가', '병가', '공가',
+                                    '육아시간', '출장', '교육', '조합활동', '기타')),
+    unit             text         not null check (unit in ('일', '시간')),
+    allow_half_day   boolean      not null default false,
+    deducts_annual   boolean      not null default false,   -- 연차 잔여에서 차감
+    paid             boolean      not null default true,
+    evidence         text         not null default '없음' check (evidence in ('없음', '선택', '필수')),
+    evidence_hint    text,
+    needs_place      boolean      not null default false,   -- 장소·목적 입력 (출장·교육)
+    eligibility      text         not null default '전체' check (eligibility in ('전체', '근로시간면제자')),
+    yearly_limit     numeric(5,1) check (yearly_limit is null or yearly_limit > 0),   -- 단위(일·시간) 기준 연 한도
+    sort_order       integer      not null default 100,
+    is_active        boolean      not null default true,
+    description      text
+);
+
+-- 사용 단위 (설계서 5.2.7): 종일(allow_full_day), 반가 오전·오후(allow_half_day), 시간 단위(allow_hours)
+--   time_kinds: 시간 단위 신청 때 고르는 구분 (연차: 조퇴·외출·지각). 비우면 구분 없음
+--   연차 시간 단위는 1시간 단위, 1일 = 근로조건 기준표 hours_per_day(기본 8시간)로 환산해 차감
+--   unit 은 기본 표시 단위이며 연 한도(yearly_limit)는 일 기준이다
+alter table public.request_types add column if not exists allow_full_day boolean not null default true;
+alter table public.request_types add column if not exists allow_hours    boolean not null default false;
+alter table public.request_types add column if not exists time_kinds     text[];
+
+-- 기준표 기본값 (가상 기준). 다시 실행하면 같은 값으로 맞춘다.
+-- 조합활동은 기존 신청과의 연결을 위해 코드는 '조합활동' 그대로 두고 분류만 공가로 둔다.
+insert into public.request_types (code, category, unit, allow_full_day, allow_half_day, allow_hours, time_kinds,
+                                  deducts_annual, paid, evidence, evidence_hint, needs_place, eligibility,
+                                  yearly_limit, sort_order, description)
+values
+  ('연차',               '연가',          '일',   true,  true,  true,  array['조퇴', '외출', '지각'],
+   true,  true,  '없음', null, false, '전체', null, 10,
+   '연차유급휴가. 종일·반가(오전/오후)·시간 단위(조퇴·외출·지각, 1시간 단위, 8시간=1일)'),
+  ('가족돌봄휴가',       '법정·약정휴가', '일',   true,  false, false, null,
+   false, false, '선택', '가족관계 확인 서류(가상 기준)', false, '전체', 10, 20, '가족 돌봄 (연 한도는 가상 기준)'),
+  ('경조사휴가',         '특별휴가',      '일',   true,  false, false, null,
+   false, true,  '필수', '청첩장·부고 등 확인 서류', false, '전체', null, 30, '경조사별 일수는 기관 기준표에 따름'),
+  ('병가(유급)',         '병가',          '일',   true,  true,  false, null,
+   false, true,  '선택', '기관 기준일수 초과 시 진단서. 병명 등 건강정보는 사유에 적지 마세요',
+   false, '전체', 30, 40, '연 한도는 가상 기준'),
+  ('병가(무급)',         '병가',          '일',   true,  false, false, null,
+   false, false, '필수', '진단서 (건강정보는 증빙 파일로만, 사유에 적지 마세요)', false, '전체', 30, 41,
+   '유급 병가 소진 후 (가상 기준)'),
+  ('공가(건강검진)',     '공가',          '일',   true,  true,  true,  null,
+   false, true,  '선택', '검진 확인서', false, '전체', null, 50, '법정 건강검진. 종일·반가(오전/오후)·시간'),
+  ('조합활동',           '공가',          '시간', true,  false, true,  null,
+   false, true,  '선택', '활동 계획', true, '근로시간면제자', null, 51,
+   '공가(조합활동). 근로시간면제자로 지정된 기간에만 신청 가능'),
+  ('공가(예비군·민방위)', '공가',         '일',   true,  false, true,  null,
+   false, true,  '필수', '소집 통지서', false, '전체', null, 52, '훈련·소집. 종일·시간'),
+  ('공가(선거·투표 등)', '공가',          '일',   true,  true,  true,  null,
+   false, true,  '선택', '투표 확인증 등', false, '전체', null, 53, '선거·투표 등 공민권 행사'),
+  ('육아시간',           '육아시간',      '시간', false, false, true,  null,
+   false, true,  '선택', '자녀 연령 확인 서류(가상 기준)', false, '전체', null, 60, '1일 2시간 이내 (가상 기준)'),
+  ('출장',               '출장',          '일',   true,  true,  true,  null,
+   false, true,  '선택', '출장 공문·일정표', true, '전체', null, 70, '장소·목적 입력. 종일·반일·시간'),
+  ('교육',               '교육',          '일',   true,  true,  true,  null,
+   false, true,  '선택', '교육 안내문·이수증', true, '전체', null, 80,
+   '장소·목적 입력. 종일·반일·시간. 승인되면 교육 이력에 표시'),
+  ('기타',               '기타',          '일',   true,  true,  false, null,
+   false, true,  '선택', null, false, '전체', null, 99, '기타 복무 관련 신청')
+on conflict (code) do update set
+  category = excluded.category, unit = excluded.unit, allow_full_day = excluded.allow_full_day,
+  allow_half_day = excluded.allow_half_day, allow_hours = excluded.allow_hours, time_kinds = excluded.time_kinds,
+  deducts_annual = excluded.deducts_annual, paid = excluded.paid, evidence = excluded.evidence,
+  evidence_hint = excluded.evidence_hint, needs_place = excluded.needs_place,
+  eligibility = excluded.eligibility, yearly_limit = excluded.yearly_limit,
+  sort_order = excluded.sort_order, description = excluded.description;
+
+-- 신청 테이블 확장 (기존 DB 에도 적용되도록 add column if not exists)
+--   신청일 = created_at, 실제 사용일 = start_date~end_date (+ 시간 단위는 start_time~end_time)
+alter table public.leave_requests add column if not exists request_type        text not null default '연차';
+alter table public.leave_requests add column if not exists timing              text not null default '사전';
+alter table public.leave_requests add column if not exists late_reason         text;
+alter table public.leave_requests add column if not exists start_time          time;
+alter table public.leave_requests add column if not exists end_time            time;
+alter table public.leave_requests add column if not exists hours               numeric(4,1);
+alter table public.leave_requests add column if not exists place               text;
+alter table public.leave_requests add column if not exists purpose             text;
+alter table public.leave_requests add column if not exists decision_reason     text;   -- 반려·취소 처리 사유
+alter table public.leave_requests add column if not exists cancel_reason       text;   -- 근로자 취소·취소요청 사유
+alter table public.leave_requests add column if not exists cancel_requested_at timestamptz;
+
+-- 상태: 신청(승인대기) → 승인/반려/취소(승인 전 본인 취소)
+--       승인 → 취소요청(본인) → 승인취소(관리자, 차감 복구) 또는 승인 유지
+--       승인 → 승인취소(관리자 직접, 사유 필수)
+--   '취소'는 승인 전 취소만 뜻한다. (이전 버전에서 승인 후 취소도 '취소'였던 행은 04_seed 가 '승인취소'로 바꾼다)
+alter table public.leave_requests drop constraint if exists leave_requests_status_check;
+alter table public.leave_requests add constraint leave_requests_status_check
+  check (status in ('신청', '승인', '반려', '취소', '취소요청', '승인취소'));
+-- 시간 단위 유형은 days 대신 hours 를 쓴다
+alter table public.leave_requests drop constraint if exists leave_requests_days_check;
+alter table public.leave_requests add constraint leave_requests_days_check check (days >= 0);
+do $$
+begin
+  if not exists (select 1 from pg_constraint where conname = 'leave_requests_type_fk') then
+    alter table public.leave_requests add constraint leave_requests_type_fk
+      foreign key (request_type) references public.request_types (code);
+  end if;
+  if not exists (select 1 from pg_constraint where conname = 'leave_requests_extra_chk') then
+    alter table public.leave_requests add constraint leave_requests_extra_chk check (
+          timing in ('사전', '사후')
+      and (days > 0 or hours > 0)
+      and (hours is null or hours > 0)
+      and (start_time is null) = (end_time is null)
+      and (end_time is null or end_time > start_time)
+      and (late_reason     is null or char_length(late_reason)     <= 200)
+      and (place           is null or char_length(place)           <= 100)
+      and (purpose         is null or char_length(purpose)         <= 200)
+      and (decision_reason is null or char_length(decision_reason) <= 200)
+      and (cancel_reason   is null or char_length(cancel_reason)   <= 200)
+    );
+  end if;
+end $$;
+create index if not exists leave_requests_type_idx on public.leave_requests (request_type, start_date);
+
+-- 시간 단위 연차(1시간 = 1/8일)를 담도록 일수 정밀도를 넓힌다 (0.125일 단위)
+alter table public.leave_requests     alter column days type numeric(6,3);
+-- 시간 단위 신청의 구분 (연차: 조퇴·외출·지각). 허용 값은 request_types.time_kinds 로 검사
+alter table public.leave_requests add column if not exists time_kind text;
+do $$
+begin
+  if not exists (select 1 from pg_constraint where conname = 'leave_requests_time_kind_chk') then
+    alter table public.leave_requests add constraint leave_requests_time_kind_chk
+      check (time_kind is null or (char_length(time_kind) <= 10 and hours > 0));
+  end if;
+end $$;
+
+
+-- -----------------------------------------------------------------------------
+-- 3-2. 증명서 발급 신청 (재직증명서·경력증명서, 설계서 5.2.8)
+--   근로자 본인 신청 → 관할 '인사복무' 관리자 발급(발급번호 자동) 또는 반려(사유 필수)
+--   증명서에는 주민등록번호를 적지 않는다 (설계서 2장 개인정보 원칙)
+-- -----------------------------------------------------------------------------
+create table if not exists public.certificate_requests (
+    id               bigint generated always as identity primary key,
+    employee_id      bigint      not null references public.employees (id),
+    cert_type        text        not null check (cert_type in ('재직증명서', '경력증명서')),
+    purpose          text        not null check (char_length(purpose) between 1 and 100),   -- 용도
+    submit_to        text        check (char_length(submit_to) <= 100),                     -- 제출처
+    copies           smallint    not null default 1 check (copies between 1 and 5),
+    status           text        not null default '신청' check (status in ('신청', '발급', '반려', '취소')),
+    decision_reason  text        check (char_length(decision_reason) <= 200),
+    issue_no         text        unique,
+    issued_by        uuid        references auth.users (id) on delete set null,
+    issued_at        timestamptz,
+    created_at       timestamptz not null default now(),
+    updated_at       timestamptz not null default now(),
+    constraint certificate_requests_issue_chk check ((status = '발급') = (issue_no is not null))
+);
+create index if not exists certificate_requests_employee_idx on public.certificate_requests (employee_id, created_at);
+
+-- 처리 이력: 신청·승인·반려·취소·취소요청·승인취소 때마다 1행 (03_functions 트리거가 적재)
+--   처리자·처리일시·처리 사유를 남긴다. 수정·삭제 불가 (트리거로 차단)
+create table if not exists public.request_history (
+    id           bigint generated always as identity primary key,
+    request_id   bigint      not null references public.leave_requests (id),
+    from_status  text,
+    to_status    text        not null,
+    actor_id     uuid,
+    actor_kind   text        not null check (actor_kind in ('근로자', '관리자', '시스템')),
+    reason       text,
+    at           timestamptz not null default now()
+);
+create index if not exists request_history_request_idx on public.request_history (request_id, at);
+
+-- 근로시간면제자 지정 (조합활동 신청 자격). 지정 기간 안에서만 조합활동을 신청할 수 있다.
+create table if not exists public.union_time_off (
+    id           bigint generated always as identity primary key,
+    employee_id  bigint       not null references public.employees (id),
+    valid_from   date         not null,
+    valid_to     date         not null,
+    yearly_hours numeric(6,1) check (yearly_hours is null or yearly_hours > 0),
+    memo         text         check (char_length(memo) <= 200),
+    created_by   uuid         default app.app_user_id(),
+    created_at   timestamptz  not null default now(),
+    constraint union_time_off_period_chk check (valid_to >= valid_from),
+    constraint union_time_off_unique unique (employee_id, valid_from)
+);
+
 -- 연가 발생 원장 (연도·유형별)
 create table if not exists public.leave_entitlements (
     id              bigint generated always as identity primary key,
@@ -198,6 +407,8 @@ create table if not exists public.leave_transactions (
     )
 );
 create index if not exists leave_transactions_employee_idx on public.leave_transactions (employee_id, leave_year);
+-- 시간 단위 연차(1시간 = 1/8일)를 담도록 0.125일 단위까지 (기존 DB 에도 적용)
+alter table public.leave_transactions alter column days type numeric(6,3);
 create unique index if not exists leave_transactions_source_uidx
     on public.leave_transactions (transaction_type, source_id) where source_id is not null;
 

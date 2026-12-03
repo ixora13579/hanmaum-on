@@ -3,13 +3,13 @@
 import streamlit as st
 
 from core import auth, db
-from core.ui import card, hero
+from core.ui import card, guard, hero
 
-user = auth.current_user()
+user = guard("settings")
 
 hero("설정", "내 계정 정보와 시스템 연결 상태를 확인합니다.")
 
-card("내 정보", f"사번 {user.employee_no} · {user.name} · {user.org_name}")
+card("내 정보", f"{'관리자 계정' if user.is_official else '사번'} {user.employee_no} · {user.name} · {user.org_name}")
 card("역할 · 관리 범위", f"{user.role_label} · {user.scope_label}")
 
 st.subheader("비밀번호 변경")

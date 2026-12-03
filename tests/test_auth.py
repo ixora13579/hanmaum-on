@@ -90,7 +90,8 @@ def use_client(monkeypatch, client):
 # ---------------------------------------------------------------------------
 def test_demo_accounts_match_design_and_cover_all_roles():
     assert set(auth.DEMO_USERS) == {"demo-admin", "demo-hq", "demo-org1", "demo-org2", "demo-worker"}
-    assert {u.role for u in auth.DEMO_USERS.values()} == set(auth.ROLES)
+    assert {u.role for u in auth.DEMO_USERS.values()} == set(auth.ROLES) - {"official"}
+    assert {k for k, u in auth.DEMO_USERS.items() if u.is_official} == {"demo-admin", "demo-hq", "demo-org1", "demo-org2"}
 
 
 def test_demo_login_success(demo_mode):
@@ -233,26 +234,56 @@ def test_privacy_ack(state, supabase_mode, monkeypatch):
 # ---------------------------------------------------------------------------
 # 메뉴·기타
 # ---------------------------------------------------------------------------
+COMMON = {"notices", "community", "safety", "settings"}
+
+
 def test_worker_cannot_see_admin_menus():
     menus = auth.menus_for("worker")
-    for key in ("employees", "headcount", "roles", "audit"):
+    assert all(auth.MENUS[k][0].startswith("pages/worker/") or k in COMMON for k in menus)
+    for key in ("admin_home", "approvals", "requests", "workers", "employees", "headcount", "roles", "audit"):
         assert key not in menus
+
+
+def test_admin_menus_have_no_personal_leave_pages():
+    # 관리자(공무원)는 개인 연가를 별도 시스템에서 관리 → 내 연가·신청·이력 화면 완전 제외
+    for role in ("system_admin", "hq_admin", "org1_admin", "org2_admin", "official"):
+        menus = auth.menus_for(role)
+        assert not [k for k in menus if auth.MENUS[k][0].startswith("pages/worker/")], role
+        assert menus[0] == "admin_home"
 
 
 def test_org_admins_see_management_but_not_audit():
     for role in ("hq_admin", "org1_admin", "org2_admin"):
-        menus = auth.menus_for(role)
-        assert {"employees", "headcount", "roles"} <= set(menus)
+        menus = auth.menus_for(role, ("인사복무", "소통"))
+        assert {"approvals", "requests", "workers", "employees", "headcount", "roles"} <= set(menus)
         assert "audit" not in menus
 
 
-def test_system_admin_sees_every_menu():
-    assert auth.menus_for("system_admin") == list(auth.MENUS)
+def test_org_admin_without_hr_area_has_no_approval_menus():
+    menus = auth.menus_for("org2_admin", ("소통",))
+    assert not set(auth.HR_MENUS) & set(menus) and "notices" in menus
 
 
-def test_every_menu_has_a_page_file():
-    for key in auth.MENUS:
-        assert (ROOT / "pages" / f"{key}.py").exists(), key
+def test_system_admin_sees_stats_logs_roles_but_not_approval_or_personal_detail():
+    menus = set(auth.menus_for("system_admin", ("시스템",)))
+    assert {"headcount", "audit", "roles", "notices", "employees"} <= menus
+    assert not {"approvals", "requests", "workers"} & menus
+
+
+def test_every_menu_has_a_page_file_and_unique_url():
+    for key, (path, _, _) in auth.MENUS.items():
+        assert (ROOT / path).exists(), key
+    assert len({v[0] for v in auth.MENUS.values()}) == len(auth.MENUS)
+
+
+def test_worker_account_grants_are_ignored():
+    u = auth.user_from_profile({**profile(grants=[g("인사복무", "HQ.B.B1", "self")]), "account_type": "worker"})
+    assert u.role == "worker" and u.areas == () and not u.is_official
+
+
+def test_official_without_grants_is_not_worker():
+    u = auth.user_from_profile({**profile("demo-x"), "account_type": "official"})
+    assert u.role == "official" and auth.menus_for(u.role, u.areas)[0] == "admin_home"
 
 
 def test_auth_email_conversion():

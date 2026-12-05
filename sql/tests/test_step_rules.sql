@@ -81,10 +81,10 @@ select pg_temp.expect_blocked($q$update public.job_grades set hold_review_years 
                               '1-3 재검토 주기 범위(1~5) 밖 거부');
 select pg_temp.expect(app.grade_reason_ok('정기승급', '근속 3년 충족') and not app.grade_reason_ok('정기승급', '근속 1년 충족'),
                       '1-4 정기승급 사유 = 근속 3년 충족');
-select pg_temp.expect((select pg_get_constraintdef(oid) like '%근속 3년 충족%' and pg_get_constraintdef(oid) not like '%근속 1년 충족%'
+select pg_temp.expect((select pg_get_constraintdef(oid) like '%근속 3년 충족%' and pg_get_constraintdef(oid) like '%근속 1년 충족%'
                        from pg_constraint where conrelid = 'public.employee_grade_history'::regclass
                          and contype = 'c' and pg_get_constraintdef(oid) like '%reason_code%'),
-                      '1-5 이력 사유 코드 제약 갱신');
+                      '1-5 이력 사유 코드 제약: 새 코드 + 구 규정 사유(근속 1년 충족) 보존');
 select pg_temp.expect((select relrowsecurity from pg_class where oid = 'public.employee_evaluations'::regclass),
                       '1-6 평가 등급 테이블 RLS 켜짐');
 select pg_temp.expect(not exists (select 1 from pg_policies where tablename = 'employee_evaluations' and cmd = 'DELETE'),
@@ -94,6 +94,28 @@ select pg_temp.expect(not exists (select 1 from information_schema.columns where
                       '1-8 점수·평가 내용·코멘트 열 없음');
 select pg_temp.expect_blocked(format($q$insert into public.employee_evaluations (employee_id, eval_year, rating)
                                       values (%s, 2020, 'E')$q$, pg_temp.id('w5')), '1-9 S·A·B·C·D 밖 등급 거부');
+
+
+-- 구 규정 사유: 기존 이력으로는 남을 수 있지만(제약 허용), 새로 저장할 때는 거부
+select set_config('app.grade_change', 'on', true);
+insert into public.employee_grade_history (employee_id, change_type, from_grade, to_grade, from_step, to_step,
+                                           effective_date, reason_code)
+select pg_temp.id('w8'), '정기승급', grade, grade, step, step, hire_date, '근속 1년 충족'
+from public.employees where id = pg_temp.id('w8');
+select set_config('app.grade_change', 'off', true);
+select pg_temp.expect(exists (select 1 from public.employee_grade_history
+                              where employee_id = pg_temp.id('w8') and reason_code = '근속 1년 충족'),
+                      '1-10 구 규정 사유 이력은 제약상 보존 가능');
+
+-- 정기승급 시연 직원: demo-worker9 (demo-org1 범위, 이력 없음이면 다음 승급 가능일 지남 + 2025년 B)
+select pg_temp.expect(
+  (select app.next_step_date(e.id) <= pg_temp.today()
+          and (select rating from public.employee_evaluations v where v.employee_id = e.id and v.eval_year = 2025) = 'B'
+          and app.org_path(e.org_id) like 'HQ.B.%'
+     from public.employees e where e.employee_no = 'demo-worker9')
+  or exists (select 1 from public.employee_grade_history h join public.employees e on e.id = h.employee_id
+             where e.employee_no = 'demo-worker9'),
+  '1-11 정기승급 시연 직원 demo-worker9: 다음 승급 가능일 지남 + 2025년 B (B기관 범위)');
 
 
 -- ===========================================================================
@@ -149,6 +171,9 @@ select pg_temp.expect((select step = 2 and step_since = pg_temp.today() from pub
 select pg_temp.expect_blocked(format(
   $q$select public.change_employee_grade(%s, '정기승급', '사원', 3, pg_temp.today(), '근속 3년 충족')$q$, pg_temp.id('dw')),
   '2-8 정기승급은 한 단계씩만');
+select pg_temp.expect_blocked(format(
+  $q$select public.change_employee_grade(%s, '정기승급', '사원', 2, pg_temp.today(), '근속 1년 충족')$q$, pg_temp.id('dw')),
+  '2-8b 구 규정 사유(근속 1년 충족)로 새로 저장 거부');
 select public.change_employee_grade(pg_temp.id('dw'), '정기승급', '사원', 2, pg_temp.today(), '근속 3년 충족');
 select pg_temp.expect((select step = 2 and step_since = pg_temp.today() from public.employees where id = pg_temp.id('dw')),
                       '2-9 3년 지난 직원 정기승급');

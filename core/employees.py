@@ -43,6 +43,8 @@ DEFAULT_GRADES = [{"name": n, "sort_order": i, "max_step": 10, "step_interval_ye
                   for i, n in enumerate(("사원", "대리", "팀장", "부장"), start=1)]
 RATINGS = ("S", "A", "B", "C", "D")
 MISSING = "미입력"
+# 규정 변경 전 이력의 사유 (DB 제약에는 남아 기존 이력을 보존하지만 새로 저장할 때는 쓸 수 없다)
+LEGACY_REASONS = {"근속 1년 충족": "근속 1년 충족(구 규정)"}
 
 
 def name_problem(name: str | None) -> str | None:
@@ -318,6 +320,11 @@ def default_step(current: dict, change_type: str, max_step: int = 10) -> int:
     return cur
 
 
+def reason_label(code: str) -> str:
+    """이력 표의 사유 표시. 구 규정 사유는 '(구 규정)'을 붙인다."""
+    return LEGACY_REASONS.get(code, code)
+
+
 def history_rows(history: Iterable[dict], me: str | None = None, for_admin: bool = True) -> list[dict]:
     """이력 표 (적용일 최신순). 처리자는 관리자 화면에만, 계정 id 대신 '나'/'관리자'로 표시."""
     rows = sorted(history, key=lambda h: (str(h["effective_date"]), h.get("id") or 0), reverse=True)
@@ -330,7 +337,7 @@ def history_rows(history: Iterable[dict], me: str | None = None, for_admin: bool
         if h.get("from_step") and h.get("from_step") != h.get("to_step"):
             step = f"{step_text(h['from_step'])} → {step}"
         row = {"적용일": str(h["effective_date"]), "변경 유형": h["change_type"], "직무급": grade, "단계": step,
-               "사유": h["reason_code"]}
+               "사유": reason_label(h["reason_code"])}
         if for_admin:
             row["처리자"] = "나" if me and h.get("processed_by") == me else "관리자"
             row["처리 일시"] = str(h.get("processed_at") or "")[:16].replace("T", " ")

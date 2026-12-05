@@ -13,29 +13,9 @@
 --    마지막 보류는 현 단계 적용일 이후(같은 날 포함)의 보류만 센다.
 --  * 두 주기는 단체협약으로 바뀔 수 있으므로 job_grades 기준표에 둔다 (코드에 고정하지 않음).
 --  * 평가 등급은 S·A·B·C·D 만 저장한다. 점수·평가 내용·코멘트는 저장하지 않는다.
+--  * 규정 변경 전 이력은 지우지 않는다. 옛 정기승급 사유 '근속 1년 충족'은 "구 규정 사유"로 제약에 남겨
+--    기존 이력을 보존하고, 새로 저장할 때는 쓸 수 없게 한다(app.grade_reason_ok 는 '근속 3년 충족'만).
 -- =============================================================================
-
-
--- -----------------------------------------------------------------------------
--- 0. 먼저 확인: 사유 코드 제약을 바꿔야 하는데 이력이 있으면 아무것도 하지 않고 멈춘다
---    (이력은 수정·삭제할 수 없으므로 '근속 1년 충족' 이력이 남아 있으면 제약을 바꿀 수 없다)
--- -----------------------------------------------------------------------------
-do $$
-declare
-  v_def  text;
-  v_rows bigint;
-begin
-  select pg_get_constraintdef(c.oid) into v_def
-  from pg_constraint c
-  where c.conrelid = 'public.employee_grade_history'::regclass and c.contype = 'c'
-    and pg_get_constraintdef(c.oid) like '%reason_code%';
-  if v_def is not null and v_def not like '%근속 3년 충족%' then
-    select count(*) into v_rows from public.employee_grade_history;
-    if v_rows > 0 then
-      raise exception '직무급·단계 이력이 %건 있어 사유 코드 제약을 바꾸지 않고 멈춥니다. 이 파일의 다른 변경도 적용되지 않았습니다', v_rows;
-    end if;
-  end if;
-end $$;
 
 
 -- -----------------------------------------------------------------------------
@@ -48,30 +28,40 @@ alter table public.job_grades add column if not exists hold_review_years smallin
 
 
 -- -----------------------------------------------------------------------------
--- 2. 정기승급 사유 코드: '근속 1년 충족' → '근속 3년 충족' (이력 0건일 때만, 0 단계에서 확인함)
+-- 2. 정기승급 사유 코드: 새 코드 '근속 3년 충족' 추가, 옛 코드 '근속 1년 충족'은 구 규정 사유로 보존
+--    · 이력 테이블 CHECK 제약: 두 코드를 모두 허용 (규정 변경 전 이력 보존)
+--    · app.grade_reason_ok   : '근속 3년 충족'만 허용 (새로 저장할 때 옛 코드 사용 불가)
+--    제약을 바꿀 때는 기존 행이 모두 새 제약을 만족하는지 먼저 확인하고, 아니면 제약을 바꾸지 않고 멈춘다.
 -- -----------------------------------------------------------------------------
 do $$
 declare
-  v_name text;
-  v_def  text;
+  v_name  text;
+  v_def   text;
+  v_codes text[] := array['시스템 도입 등록', '근속 3년 충족', '근속 1년 충족', '평가결과', '징계', '휴직',
+                          '기타 보류 사유', '승진 결정', '입력 오류 정정', '규정 변경', '기타'];
+  v_bad   bigint;
 begin
   select c.conname, pg_get_constraintdef(c.oid) into v_name, v_def
   from pg_constraint c
   where c.conrelid = 'public.employee_grade_history'::regclass and c.contype = 'c'
     and pg_get_constraintdef(c.oid) like '%reason_code%';
-  if v_def is null or v_def not like '%근속 3년 충족%' then
-    if exists (select 1 from public.employee_grade_history) then
-      raise exception '직무급·단계 이력이 있어 사유 코드 제약을 바꿀 수 없습니다';
-    end if;
-    if v_name is not null then
-      execute format('alter table public.employee_grade_history drop constraint %I', v_name);
-    end if;
-    alter table public.employee_grade_history add constraint employee_grade_history_reason_code_check
-      check (reason_code in ('시스템 도입 등록', '근속 3년 충족', '평가결과', '징계', '휴직', '기타 보류 사유',
-                             '승진 결정', '입력 오류 정정', '규정 변경', '기타'));
+  if v_def is not null and v_def like '%근속 3년 충족%' and v_def like '%근속 1년 충족%' then
+    return;                                   -- 이미 바뀜 (다시 실행)
   end if;
+  select count(*) into v_bad from public.employee_grade_history where reason_code <> all (v_codes);
+  if v_bad > 0 then
+    raise exception '새 사유 코드 제약에 맞지 않는 이력이 %건 있어 제약을 바꾸지 않고 멈춥니다', v_bad;
+  end if;
+  if v_name is not null then
+    execute format('alter table public.employee_grade_history drop constraint %I', v_name);
+  end if;
+  alter table public.employee_grade_history add constraint employee_grade_history_reason_code_check
+    check (reason_code in ('시스템 도입 등록', '근속 3년 충족', '근속 1년 충족',   -- 근속 1년 충족 = 구 규정 사유
+                           '평가결과', '징계', '휴직', '기타 보류 사유',
+                           '승진 결정', '입력 오류 정정', '규정 변경', '기타'));
 end $$;
 
+-- 새로 저장할 때 쓸 수 있는 사유 (구 규정 사유 '근속 1년 충족'은 없음)
 create or replace function app.grade_reason_ok(p_change_type text, p_reason_code text)
 returns boolean language sql immutable as $$
   select case p_change_type
@@ -329,6 +319,7 @@ create policy employee_evaluations_update on public.employee_evaluations for upd
 
 -- -----------------------------------------------------------------------------
 -- 6. 시연 직원 값 다시 계산 (이력이 한 건도 없는 직원만. 관리자가 바꾼 직원은 건드리지 않음)
+--    예: 화면 시험 중 옛 규칙으로 정기승급한 demo-worker 는 이력이 있으므로 그대로 둔다.
 --    직무급은 06 과 같고, 단계는 "승급 주기(기준표, 기본 3년)마다 1단계"로 다시 채운다.
 --    적용일 4가지 경우는 06 과 같은 사번 순서로 유지한다.
 --      ① 두 적용일 모두 빈칸
@@ -386,7 +377,9 @@ update public.employees e
 
 -- -----------------------------------------------------------------------------
 -- 7. 시연 직원 2025년 평가 등급 (가상). 이미 있는 (직원, 연도)는 건드리지 않는다.
---    demo-worker5 (B-1기관, 승급 검토 대상)는 C → demo-org2 로 '승급보류 + 평가결과' 시연
+--    승급보류 시연: demo-worker5 (B-1기관, 승급 검토 대상, 2025년 C) → demo-org2 또는 demo-org1
+--    정기승급 시연: demo-worker9 (B-2기관, 대리 1단계, 현 단계 적용일 2023-01-02 → 다음 승급 가능일
+--                   2026-01-02 지남, 2025년 B) → demo-org1 (B기관 하위 전체)
 -- -----------------------------------------------------------------------------
 insert into public.employee_evaluations (employee_id, eval_year, rating)
 select e.id, 2025, v.rating

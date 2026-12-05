@@ -101,7 +101,10 @@ def test_reason_codes_match_sql():
     sql = (ROOT / "sql" / "07_step_rules.sql").read_text(encoding="utf-8")
     fn = sql[sql.index("function app.grade_reason_ok"):sql.index("function app.next_step_date")]
     check = sql[sql.index("add constraint employee_grade_history_reason_code_check"):sql.index("create or replace function app.grade_reason_ok")]
-    assert "근속 1년 충족" not in fn + check and "'근속 3년 충족'" in fn and "'근속 3년 충족'" in check
+    assert "근속 1년 충족" not in fn and "'근속 3년 충족'" in fn                    # 새로 저장할 때는 3년만
+    assert "'근속 3년 충족'" in check and "'근속 1년 충족'" in check               # 제약은 구 규정 사유도 보존
+    assert "이력이 있으면" not in sql and "<> all (v_codes)" in sql                # 멈춤 대신 기존 행 검사
+    assert set(em.LEGACY_REASONS) == {"근속 1년 충족"} and not set(em.LEGACY_REASONS) & {r for v in em.REASONS.values() for r in v}
     for change_type, reasons in em.REASONS.items():
         assert f"when '{change_type}'" in sql
         for r in reasons:
@@ -205,6 +208,16 @@ def test_rating_helpers():
     rows = em.rating_rows(EVALS, me=ME)
     assert rows[0] == {"평가 연도": "2025년", "등급": "C", "입력자": "나", "입력 일시": "2026-01-10 01:00"}
     assert ME not in str(rows) and list(em.rating_rows(EVALS, for_admin=False)[0]) == ["평가 연도", "등급"]
+
+
+def test_legacy_reason_shown_as_old_rule():
+    old = [{"id": 1, "change_type": "정기승급", "from_grade": "사원", "to_grade": "사원", "from_step": 4, "to_step": 5,
+            "effective_date": "2026-03-01", "reason_code": "근속 1년 충족", "processed_by": "x",
+            "processed_at": "2026-12-05T01:00:00+00:00"}]
+    assert em.history_rows(old)[0]["사유"] == "근속 1년 충족(구 규정)"
+    assert em.history_rows(old, for_admin=False)[0]["사유"] == "근속 1년 충족(구 규정)"
+    assert em.history_rows(HIST)[0]["사유"] == "근속 3년 충족"
+    assert "근속 1년 충족" not in em.REASONS["정기승급"]
 
 
 def test_history_rows_latest_first_and_no_account_ids():

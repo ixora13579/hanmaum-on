@@ -307,9 +307,30 @@ def leave_usage_stats(year: int) -> list[dict]:
 # --- 인력현황 ---------------------------------------------------------------
 def scope_employees() -> list[dict]:
     return _run(_client().table("employees")
-                .select("id, employee_no, name, job_type, status, hire_date, org_id, "
+                .select("id, employee_no, name, job_type, status, hire_date, retire_date, org_id, "
                         "organizations!inner(name, path, level)")
                 .order("employee_no")) or []
+
+
+# --- 직원관리 (설계서 4.3·4.4). 범위는 RLS has_scope(인사복무) 또는 시스템 관리자 -------------
+def employee_detail(employee_id: int) -> dict | None:
+    """상세 (권한자만. 로그인 계정 연결 여부만 보이고 계정 id 는 화면에 내보내지 않는다)."""
+    rows = _run(_client().table("employees")
+                .select("id, employee_no, name, job_type, hire_date, status, retire_date, org_id, user_id, "
+                        "organizations!inner(name, path)")
+                .eq("id", employee_id)) or []
+    if not rows:
+        return None
+    row = dict(rows[0])
+    row["has_account"] = row.pop("user_id", None) is not None
+    return row
+
+
+def update_employee(employee_id: int, values: dict) -> None:
+    """이름·직종 수정, 퇴직 처리 (status·retire_date). 변경은 DB 트리거가 로그기록에 남긴다."""
+    data = _run(_client().table("employees").update(values).eq("id", employee_id))
+    if not data:
+        raise DataError("처리할 수 없는 직원입니다. 관리 범위 밖이거나 정보가 바뀌었습니다.")
 
 
 def scope_quotas(year: int) -> list[dict]:

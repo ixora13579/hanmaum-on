@@ -337,6 +337,79 @@ def org_weather_points() -> list[dict]:
                 .order("path")) or []
 
 
+# --- 공개 커뮤니티 (설계서 5.3, 6.2). 어떤 커뮤니티·글이 보이는지는 RLS 가 정한다 -----------
+#   회원 명단·회원 수는 조회하지 않는다 (직원 화면 비노출, 설계서 7.4). 내 가입 상태만 본다.
+_POST_COLS = "id, community_id, author_id, title, body, link_url, pinned, hidden, report_count, created_at, updated_at"
+
+
+def communities() -> list[dict]:
+    """볼 수 있는 공개 커뮤니티 (비공개 커뮤니티는 선택 기능이라 화면에서 다루지 않는다)."""
+    return _run(_client().table("communities")
+                .select("id, name, description, scope_org_id, owner_id, created_at")
+                .eq("is_private", False).order("name")) or []
+
+
+def create_community(name: str, description: str | None, scope_org_id: int | None) -> dict:
+    """개설 (직원만, 개설자 = 운영자. 운영자 회원 등록은 DB 트리거)."""
+    data = _run(_client().table("communities").insert({
+        "name": name.strip(), "description": (description or "").strip() or None,
+        "is_private": False, "scope_org_id": scope_org_id}))
+    return (data or [{}])[0]
+
+
+def my_memberships(user_id: str) -> dict[int, dict]:
+    rows = _run(_client().table("community_members").select("community_id, role, status")
+                .eq("user_id", user_id)) or []
+    return {r["community_id"]: r for r in rows}
+
+
+def join_community(community_id: int, user_id: str) -> None:
+    """가입 (공개 범위 안의 공개 커뮤니티는 바로 승인. 허용 여부는 RLS)."""
+    _run(_client().table("community_members").insert(
+        {"community_id": community_id, "user_id": user_id, "role": "회원", "status": "승인"}))
+
+
+def leave_community(community_id: int, user_id: str) -> None:
+    _run(_client().table("community_members").delete()
+         .eq("community_id", community_id).eq("user_id", user_id))
+
+
+def community_posts(community_id: int) -> list[dict]:
+    return _run(_client().table("community_posts").select(_POST_COLS)
+                .eq("community_id", community_id).order("created_at", desc=True).limit(200)) or []
+
+
+def create_post(community_id: int, title: str, body: str, link_url: str | None) -> None:
+    _run(_client().table("community_posts").insert({
+        "community_id": community_id, "title": title.strip(), "body": body or "",
+        "link_url": (link_url or "").strip() or None}))
+
+
+def update_post(post_id: int, values: dict) -> None:
+    """작성자: 제목·본문·링크 / 운영자: 상단 고정·숨김 / 시스템 관리자: 숨김 (DB 트리거가 검사)."""
+    data = _run(_client().table("community_posts").update(values).eq("id", post_id))
+    if not data:
+        raise DataError("처리할 수 없는 글입니다. 권한이 없거나 글이 바뀌었습니다.")
+
+
+def report_post(post_id: int, user_id: str) -> None:
+    """신고 (1인 1회. 신고 수는 DB 트리거가 올린다)."""
+    _run(_client().table("community_post_reports").insert({"post_id": post_id, "user_id": user_id}))
+
+
+def my_reported_post_ids(user_id: str) -> set[int]:
+    rows = _run(_client().table("community_post_reports").select("post_id").eq("user_id", user_id)) or []
+    return {r["post_id"] for r in rows}
+
+
+def reported_posts() -> list[dict]:
+    """신고된 공개 커뮤니티 글 (시스템 관리자 화면. 다른 사용자는 RLS 범위 안만)."""
+    return _run(_client().table("community_posts")
+                .select(_POST_COLS + ", communities!inner(name, is_private)")
+                .gt("report_count", 0).eq("communities.is_private", False)
+                .order("report_count", desc=True).limit(200)) or []
+
+
 # --- 공고 (설계서 5.3). 어떤 공고가 보이는지는 RLS 가 정한다 ------------------------
 def notices() -> list[dict]:
     return _run(_client().table("notices")

@@ -1,9 +1,13 @@
-"""내 인사정보 (근로자 전용): 본인 행만 조회 (RLS). 수정은 관할 담당자가 한다."""
+"""내 인사정보 (근로자 전용): 본인 행만 조회 (RLS). 수정은 관할 담당자가 한다.
+
+직무급·단계·적용일과 변경 이력도 본인 것만 보인다 (employee_grade_history RLS, 설계서 5.5).
+"""
 
 import pandas as pd
 import streamlit as st
 
 from core import db, service
+from core import employees as em
 from core.ui import card, guard, hero, need_supabase, show_error
 
 user = guard("my_profile")
@@ -16,6 +20,7 @@ try:
     me = db.my_employee(user.employee_id)
     ents = db.my_entitlements(user.employee_id)
     union = db.union_time_off_of(user.employee_id)
+    history = db.grade_history(user.employee_id)
 except Exception as e:
     show_error(e)
     st.stop()
@@ -32,6 +37,18 @@ with c2:
     card("재직", f"입사일 {me['hire_date']}<br>상태 {me['status']}<br>"
                  + ("근로시간면제자 지정 " + ", ".join(f"{u['valid_from']}~{u['valid_to']}" for u in union)
                     if union else "근로시간면제자 지정 없음"))
+
+st.subheader("직무급·단계")
+card("현재", f"직무급 {me.get('grade') or em.MISSING} · 단계 {em.step_text(me.get('step'))}<br>"
+             f"현 직무급 적용일 {me.get('grade_since') or em.MISSING}<br>"
+             f"현 단계 적용일 {me.get('step_since') or em.MISSING}")
+if not me.get("grade_since") or not me.get("step_since"):
+    st.caption("'미입력' 적용일은 관할 담당자가 확인해 입력합니다.")
+st.markdown("**내 변경 이력**")
+if history:
+    st.dataframe(pd.DataFrame(em.history_rows(history, for_admin=False)), hide_index=True, width="stretch")
+else:
+    st.caption("시스템 도입 이후 변경 이력이 없습니다.")
 
 st.subheader("연가 발생")
 if not ents:

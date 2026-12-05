@@ -106,6 +106,8 @@ FAKE = {
     "scope_union_time_off": lambda: [],
     "org_weather_points": lambda: [{"id": 12, "name": "B-1기관", "path": "HQ.B.B1", "weather_nx": 61,
                                     "weather_ny": 125, "air_station": "송파구"}],
+    "job_grades": lambda: [{"name": "사원", "sort_order": 1, "max_step": 10}, {"name": "대리", "sort_order": 2, "max_step": 10}],
+    "grade_history": lambda eid: [],
     "audit_logs": lambda *a, **k: [],
     "employee_no_by_user": lambda: {},
     "session_client": lambda: object(),

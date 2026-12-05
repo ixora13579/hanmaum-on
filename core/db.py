@@ -154,7 +154,8 @@ def my_leave_balance(year: int) -> dict | None:
 
 def my_employee(employee_id: int) -> dict | None:
     rows = _run(_client().table("employees")
-                .select("employee_no, name, job_type, hire_date, status, organizations!inner(name, path)")
+                .select("employee_no, name, job_type, hire_date, status, grade, step, grade_since, step_since, "
+                        "organizations!inner(name, path)")
                 .eq("id", employee_id)) or []
     return rows[0] if rows else None
 
@@ -308,7 +309,7 @@ def leave_usage_stats(year: int) -> list[dict]:
 def scope_employees() -> list[dict]:
     return _run(_client().table("employees")
                 .select("id, employee_no, name, job_type, status, hire_date, retire_date, org_id, "
-                        "organizations!inner(name, path, level)")
+                        "grade, step, grade_since, step_since, organizations!inner(name, path, level)")
                 .order("employee_no")) or []
 
 
@@ -317,7 +318,7 @@ def employee_detail(employee_id: int) -> dict | None:
     """상세 (권한자만. 로그인 계정 연결 여부만 보이고 계정 id 는 화면에 내보내지 않는다)."""
     rows = _run(_client().table("employees")
                 .select("id, employee_no, name, job_type, hire_date, status, retire_date, org_id, user_id, "
-                        "organizations!inner(name, path)")
+                        "grade, step, grade_since, step_since, organizations!inner(name, path)")
                 .eq("id", employee_id)) or []
     if not rows:
         return None
@@ -331,6 +332,31 @@ def update_employee(employee_id: int, values: dict) -> None:
     data = _run(_client().table("employees").update(values).eq("id", employee_id))
     if not data:
         raise DataError("처리할 수 없는 직원입니다. 관리 범위 밖이거나 정보가 바뀌었습니다.")
+
+
+# --- 직무급·단계 (설계서 5.5, sql/06_grades.sql) ------------------------------------------
+def job_grades() -> list[dict]:
+    """직무급 기준표 (사원·대리·팀장·부장, 정렬 순서, 최대 단계)."""
+    return _run(_client().table("job_grades").select("name, sort_order, max_step")
+                .eq("is_active", True).order("sort_order")) or []
+
+
+def grade_history(employee_id: int) -> list[dict]:
+    """직무급·단계 변경 이력 (적용일 최신순). 본인 또는 관리 범위 관리자만 (RLS)."""
+    return _run(_client().table("employee_grade_history")
+                .select("id, change_type, from_grade, to_grade, from_step, to_step, effective_date, reason_code, "
+                        "processed_by, processed_at")
+                .eq("employee_id", employee_id)
+                .order("effective_date", desc=True).order("id", desc=True)) or []
+
+
+def change_employee_grade(employee_id: int, change_type: str, to_grade: str | None, to_step: int | None,
+                          effective_date: str, reason_code: str, grade_since: str | None = None) -> int:
+    """직무급·단계 변경 (직원 행 수정 + 이력 1건 + 로그기록을 DB 함수 하나에서 함께 처리)."""
+    return _run(_client().rpc("change_employee_grade", {
+        "p_employee_id": employee_id, "p_change_type": change_type, "p_to_grade": to_grade,
+        "p_to_step": to_step, "p_effective_date": effective_date, "p_reason_code": reason_code,
+        "p_grade_since": grade_since}))
 
 
 def scope_quotas(year: int) -> list[dict]:

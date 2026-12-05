@@ -382,8 +382,12 @@ def test_failed_calls_are_cached_briefly_too():
 
 
 def test_keys_are_read_from_environment(monkeypatch):
+    import streamlit
+
     from core import config
 
+    # 로컬 .streamlit/secrets.toml 에 실제 키가 있어도 영향받지 않게 (실패 메시지에 키가 찍히지 않게)
+    monkeypatch.setattr(streamlit, "secrets", {})
     monkeypatch.setenv("DATA_GO_KR_KEY", "  env-key  ")
     assert config.read_setting("DATA_GO_KR_KEY") == "env-key"
     monkeypatch.delenv("DATA_GO_KR_KEY")

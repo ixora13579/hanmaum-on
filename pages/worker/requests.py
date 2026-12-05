@@ -36,7 +36,8 @@ with tab_leave:
     today = date.today()
     c1, c2 = st.columns([1, 3])
     year = c1.selectbox("연도", [today.year, today.year + 1, today.year - 1], key="my_req_year")
-    picked = c2.multiselect("상태", list(service.STATUS_LABEL), format_func=service.status_text)
+    picked = c2.multiselect("상태", list(service.STATUS_LABEL), format_func=service.status_text,
+                            placeholder="전체 (선택하면 거름)")
     try:
         rows = db.requests_of(user.employee_id, year)
         history = db.request_history([r["id"] for r in rows])

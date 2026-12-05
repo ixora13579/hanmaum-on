@@ -28,8 +28,9 @@ except Exception as e:
     show_error(e)
     st.stop()
 
-cats = c2.multiselect("분류", service.CATEGORIES)
-statuses = c3.multiselect("상태", list(service.STATUS_LABEL), format_func=service.status_text)
+cats = c2.multiselect("분류", service.CATEGORIES, placeholder="전체 (선택하면 거름)")
+statuses = c3.multiselect("상태", list(service.STATUS_LABEL), format_func=service.status_text,
+                          placeholder="전체 (선택하면 거름)")
 c4, c5 = st.columns(2)
 orgs = sorted({r["employees"]["organizations"]["name"] for r in rows})
 org = c4.selectbox("기관", ["전체"] + orgs)

@@ -51,7 +51,7 @@ def _do(fn, item_id: int, status: str, reason: str | None, done: str) -> None:
 with tab_leave:
     c1, c2, c3 = st.columns(3)
     kind = c1.radio("구분", ["전체", "승인대기", "취소요청"], horizontal=True)
-    cats = c2.multiselect("분류", service.CATEGORIES)
+    cats = c2.multiselect("분류", service.CATEGORIES, placeholder="전체 (선택하면 거름)")
     orgs = sorted({r["employees"]["organizations"]["name"] for r in rows})
     org = c3.selectbox("기관", ["전체"] + orgs)
 

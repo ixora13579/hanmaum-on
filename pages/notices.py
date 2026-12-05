@@ -141,7 +141,7 @@ if can_write:
             if not choices:
                 st.warning("이 유형으로 공고할 수 있는 관리 범위 안 기관이 없습니다.")
             names = {f"{o['name']} ({o['path']})": o["id"] for o in choices}
-            picked = st.multiselect("대상 기관", list(names))
+            picked = st.multiselect("대상 기관", list(names), placeholder="대상 기관을 선택하세요")
             org_ids = [names[p] for p in picked]
 
         title = st.text_input("제목", max_chars=200)

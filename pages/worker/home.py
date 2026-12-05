@@ -9,7 +9,7 @@ from decimal import Decimal
 
 import streamlit as st
 
-from core import db, service
+from core import apis, db, safety, service
 from core.ui import card, guard, hero, page_link
 
 user = guard("my_home")
@@ -55,4 +55,14 @@ with col3:
     except Exception:
         card("새 공고", "불러오지 못했습니다.")
 
-card("오늘의 안전 정보", "안전보건 화면에서 기관별 체감온도·미세먼지를 확인합니다. (공공 API 연동 단계)")
+# 오늘의 안전 정보 (공공 API, 키가 없거나 실패하면 샘플 데이터 — 출처 표시)
+try:
+    point, _ = safety.pick_point(db.org_weather_points(), user.org_path)
+    fc = apis.client().forecast(int(point["weather_nx"]), int(point["weather_ny"]))
+    air = apis.client().air_quality(point["air_station"])
+    note = "" if fc.is_live and air.is_live else " · 샘플(가상) 데이터"
+    card("오늘의 안전 정보", f"{safety.summary_line(fc.data, air.data)}<br>"
+                          f"<small>자료: {fc.provider}·{air.provider}{note}</small>")
+except Exception:
+    card("오늘의 안전 정보", "정보를 불러올 수 없습니다.")
+page_link("pages/safety.py", "안전보건 자세히 보기", ":material/health_and_safety:")

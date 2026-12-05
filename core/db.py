@@ -330,6 +330,13 @@ def organizations() -> list[dict]:
                 .order("path")) or []
 
 
+def org_weather_points() -> list[dict]:
+    """기관별 기상 격자·대기 측정소 (안전보건 화면용 공개 기관 정보, 개인 위치 아님)."""
+    return _run(_client().table("organizations")
+                .select("id, name, path, weather_nx, weather_ny, air_station").eq("is_active", True)
+                .order("path")) or []
+
+
 # --- 공고 (설계서 5.3). 어떤 공고가 보이는지는 RLS 가 정한다 ------------------------
 def notices() -> list[dict]:
     return _run(_client().table("notices")

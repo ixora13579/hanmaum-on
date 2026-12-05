@@ -104,6 +104,8 @@ FAKE = {
     "scope_leave_transactions": lambda year: [{"employee_id": 6, "transaction_type": "발생", "days": 15},
                                               {"employee_id": 6, "transaction_type": "사용", "days": -1}],
     "scope_union_time_off": lambda: [],
+    "org_weather_points": lambda: [{"id": 12, "name": "B-1기관", "path": "HQ.B.B1", "weather_nx": 61,
+                                    "weather_ny": 125, "air_station": "송파구"}],
     "audit_logs": lambda *a, **k: [],
     "employee_no_by_user": lambda: {},
     "session_client": lambda: object(),
@@ -120,6 +122,9 @@ ADMIN = replace(auth.DEMO_USERS["demo-admin"], source="supabase")
 def fake_db(monkeypatch):
     for name, fn in FAKE.items():
         monkeypatch.setattr(db, name, fn)
+    # 공공 API: 키 없는 클라이언트 (네트워크 호출 없이 샘플 데이터)
+    from core import apis
+    monkeypatch.setattr(apis, "_default_client", apis.PublicApiClient(settings=lambda name: None, use_cache=False))
 
 
 def run_page(path: str, user: auth.User) -> AppTest:

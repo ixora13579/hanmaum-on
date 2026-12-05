@@ -337,7 +337,8 @@ def update_employee(employee_id: int, values: dict) -> None:
 # --- 직무급·단계 (설계서 5.5, sql/06_grades.sql) ------------------------------------------
 def job_grades() -> list[dict]:
     """직무급 기준표 (사원·대리·팀장·부장, 정렬 순서, 최대 단계)."""
-    return _run(_client().table("job_grades").select("name, sort_order, max_step")
+    return _run(_client().table("job_grades")
+                .select("name, sort_order, max_step, step_interval_years, hold_review_years")
                 .eq("is_active", True).order("sort_order")) or []
 
 
@@ -348,6 +349,35 @@ def grade_history(employee_id: int) -> list[dict]:
                         "processed_by, processed_at")
                 .eq("employee_id", employee_id)
                 .order("effective_date", desc=True).order("id", desc=True)) or []
+
+
+def scope_holds() -> dict[int, list[str]]:
+    """관리 범위 직원의 승급보류 적용일 {직원 id: [적용일, …]} (보류 후 재검토 판단용)."""
+    rows = _run(_client().table("employee_grade_history").select("employee_id, effective_date")
+                .eq("change_type", "승급보류")) or []
+    out: dict[int, list[str]] = {}
+    for r in rows:
+        out.setdefault(r["employee_id"], []).append(r["effective_date"])
+    return out
+
+
+def evaluations_of(employee_id: int) -> list[dict]:
+    """평가 등급 (민감). 본인 또는 관리 범위의 '인사복무' 관리자만 (RLS, 시스템 관리자 예외 없음)."""
+    return _run(_client().table("employee_evaluations")
+                .select("id, eval_year, rating, entered_by, entered_at")
+                .eq("employee_id", employee_id).order("eval_year", desc=True)) or []
+
+
+def save_evaluation(employee_id: int, eval_year: int, rating: str, evaluation_id: int | None = None) -> None:
+    """평가 등급 입력(없으면)·수정(있으면). 로그기록은 DB 트리거가 등급 값 없이 남긴다."""
+    if evaluation_id is None:
+        data = _run(_client().table("employee_evaluations")
+                    .insert({"employee_id": employee_id, "eval_year": eval_year, "rating": rating}))
+    else:
+        data = _run(_client().table("employee_evaluations").update({"rating": rating})
+                    .eq("id", evaluation_id).eq("employee_id", employee_id))
+    if not data:
+        raise DataError("처리할 수 없습니다. 관리 범위 밖이거나 권한이 없습니다.")
 
 
 def change_employee_grade(employee_id: int, change_type: str, to_grade: str | None, to_step: int | None,

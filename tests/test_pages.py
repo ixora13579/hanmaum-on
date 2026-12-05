@@ -106,8 +106,13 @@ FAKE = {
     "scope_union_time_off": lambda: [],
     "org_weather_points": lambda: [{"id": 12, "name": "B-1기관", "path": "HQ.B.B1", "weather_nx": 61,
                                     "weather_ny": 125, "air_station": "송파구"}],
-    "job_grades": lambda: [{"name": "사원", "sort_order": 1, "max_step": 10}, {"name": "대리", "sort_order": 2, "max_step": 10}],
+    "job_grades": lambda: [{"name": "사원", "sort_order": 1, "max_step": 10, "step_interval_years": 3, "hold_review_years": 1},
+                           {"name": "대리", "sort_order": 2, "max_step": 10, "step_interval_years": 3, "hold_review_years": 1}],
     "grade_history": lambda eid: [],
+    "scope_holds": lambda: {},
+    "evaluations_of": lambda eid: [{"id": 1, "eval_year": 2025, "rating": "C", "entered_by": None,
+                                    "entered_at": "2026-01-10T01:00:00+00:00"}],
+    "save_evaluation": lambda *a: None,
     "audit_logs": lambda *a, **k: [],
     "employee_no_by_user": lambda: {},
     "session_client": lambda: object(),
@@ -192,3 +197,17 @@ def test_admin_approvals_has_certificate_issue_buttons(fake_db):
     at = run_page("pages/admin/approvals.py", ORG2)
     labels = [b.label for b in at.button]
     assert "발급" in labels
+
+
+def test_system_admin_pages_never_load_individual_ratings(fake_db, monkeypatch):
+    """시스템 관리자 화면 어디에서도 개인별 평가 등급을 불러오거나 보여 주지 않는다 (설계서 5.5·6.3)."""
+    calls = []
+    monkeypatch.setattr(db, "evaluations_of", lambda eid: calls.append(eid) or [{"id": 1, "eval_year": 2025,
+                        "rating": "C", "entered_by": None, "entered_at": "2026-01-10T01:00:00+00:00"}])
+    for path in _pages(ADMIN):
+        at = run_page(path, ADMIN)
+        assert not at.exception, (path, [e.value for e in at.exception])
+        assert not [d for d in at.dataframe if {"평가 연도", "등급", "평가 등급"} & set(d.value.columns)], path
+    assert calls == []
+    src = "".join((ROOT / p).read_text(encoding="utf-8") for p in _pages(ADMIN))
+    assert src.count("evaluations_of") == 1 and "if can_rate:" in src           # 직원관리의 권한 확인 뒤에서만

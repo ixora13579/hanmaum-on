@@ -1,7 +1,7 @@
 -- =============================================================================
--- 한마음ON  sql/tests/test_grades.sql  —  직무급·단계·이력 RLS·변경 함수 검증 (06_grades.sql 적용 후)
+-- 한마음ON  sql/tests/test_grades.sql  —  직무급·단계·이력 RLS·변경 함수 검증 (06_grades·07_step_rules 적용 후)
 --
--- * 01~06 을 적용한 개발·시연 DB 에서 Supabase SQL Editor 로 실행한다.
+-- * 01~07 을 적용한 개발·시연 DB 에서 Supabase SQL Editor 로 실행한다.
 -- * 전체가 begin … rollback 이라 직원 값·이력·로그기록에 아무것도 남지 않는다.
 -- * 실패하면 'FAIL: …' 예외로 멈춘다. 끝까지 가면 마지막에 expect 열 하나짜리 결과가 나온다.
 -- * 시연 계정이 연결돼 있어야 한다: demo-org2(HQ.B.B1 인사복무), demo-admin(시스템), demo-worker5·6·8.
@@ -81,7 +81,8 @@ select pg_temp.expect(not exists (select 1 from information_schema.columns
                       '1-5 이력에 평가 점수 열 없음');
 
 -- 검사용 상태를 소유자 권한으로 맞춘다 (rollback 으로 되돌아감)
-update public.employees set grade = '사원', step = 3, grade_since = hire_date, step_since = hire_date + 400
+update public.employees set hire_date = date '2020-03-01', grade = '사원', step = 3, grade_since = date '2020-03-01',
+       step_since = date '2022-03-01'          -- 다음 승급 가능일 2025-03-01 (3년 규칙, 07)
  where id = pg_temp.id('w6');
 update public.employees set grade = '사원', step = 2, grade_since = null, step_since = null
  where id = pg_temp.id('w5');
@@ -93,7 +94,7 @@ update public.employees set grade = '사원', step = 2, grade_since = null, step
 select pg_temp.act_as('demo-worker6');
 select pg_temp.expect((select count(*) from public.job_grades) = 4, '2-1 근로자도 기준표 조회');
 select pg_temp.expect_blocked(format(
-  $q$select public.change_employee_grade(%s, '정기승급', '사원', 4, current_date, '근속 1년 충족')$q$, pg_temp.id('w6')),
+  $q$select public.change_employee_grade(%s, '정기승급', '사원', 4, current_date, '근속 3년 충족')$q$, pg_temp.id('w6')),
   '2-2 근로자: 본인 단계 변경 함수 호출 거부');
 select pg_temp.expect_blocked(format('update public.employees set step = 9 where id = %s', pg_temp.id('w6')),
   '2-3 근로자: 본인 단계 직접 수정 거부');
@@ -117,7 +118,7 @@ select pg_temp.expect_blocked(format(
   '3-3 관리자도 이력 직접 추가 거부');
 
 -- 정기승급: 단계 3 → 4, 단계 적용일 = 적용일, 이력 1건
-select public.change_employee_grade(pg_temp.id('w6'), '정기승급', '사원', 4, app.today_kst(), '근속 1년 충족');
+select public.change_employee_grade(pg_temp.id('w6'), '정기승급', '사원', 4, app.today_kst(), '근속 3년 충족');
 select pg_temp.expect((select step = 4 and step_since = app.today_kst() and grade = '사원'
                        from public.employees where id = pg_temp.id('w6')), '3-4 정기승급: 단계·단계 적용일 바뀜');
 select pg_temp.expect((select count(*) = 1 and bool_and(change_type = '정기승급' and from_step = 3 and to_step = 4
@@ -139,7 +140,7 @@ select pg_temp.expect((select grade = '대리' and step = 1 and grade_since = ap
 
 -- 규칙 위반은 거부
 select pg_temp.expect_blocked(format(
-  $q$select public.change_employee_grade(%s, '정기승급', '대리', 11, app.today_kst() + 30, '근속 1년 충족')$q$, pg_temp.id('w6')),
+  $q$select public.change_employee_grade(%s, '정기승급', '대리', 11, app.today_kst() + 30, '근속 3년 충족')$q$, pg_temp.id('w6')),
   '3-9 최대 단계 초과 거부');
 select pg_temp.expect_blocked(format(
   $q$select public.change_employee_grade(%s, '승진', '사원', 1, app.today_kst() + 30, '승진 결정')$q$, pg_temp.id('w6')),
@@ -156,7 +157,7 @@ select pg_temp.expect_blocked(format(
 
 -- 적용일이 빈 직원: 최초등록만 가능, 처음 채우면 '최초등록' 이력
 select pg_temp.expect_blocked(format(
-  $q$select public.change_employee_grade(%s, '정기승급', '사원', 3, app.today_kst(), '근속 1년 충족')$q$, pg_temp.id('w5')),
+  $q$select public.change_employee_grade(%s, '정기승급', '사원', 3, app.today_kst(), '근속 3년 충족')$q$, pg_temp.id('w5')),
   '3-14 적용일 빈 직원: 정기승급 거부 (최초등록 먼저)');
 select public.change_employee_grade(pg_temp.id('w5'), '최초등록', '사원', 2,
                                     (select hire_date + 365 from public.employees where id = pg_temp.id('w5')),

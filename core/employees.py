@@ -6,6 +6,10 @@
 - 목록은 이름을 가리고(홍*동), 상세는 권한자만 전체 표시하며 조회를 로그기록에 남긴다 (설계서 7.4·7.5).
 - 직무급·단계·적용일은 DB 함수 change_employee_grade 로만 바뀌고 이력이 1건 추가된다 (설계서 5.5, sql/06_grades.sql).
   단계는 자동으로 올리지 않는다. '승급 검토 대상'은 표시만 한다. 아래 검사는 화면 안내용이고 최종 판단은 DB 가 한다.
+- 승급 주기 (sql/07_step_rules.sql): 다음 승급 가능일 = max(현 단계 적용일 + 승급 주기,
+  마지막 승급보류 적용일 + 보류 후 재검토 주기). 보류는 현 단계 적용일 이후 것만 센다. 주기는 job_grades 기준표 값.
+- 평가 등급(S·A·B·C·D)은 민감 인사정보다. 본인과 관리 범위의 '인사복무' 관리자만 보며, 시스템 관리자도 개인별
+  등급은 보지 않는다. 점수·평가 내용은 다루지 않는다.
 """
 
 from __future__ import annotations
@@ -22,20 +26,22 @@ EDITABLE = ("name", "job_type")
 CHANGE_TYPES = ("최초등록", "정기승급", "승급보류", "승진", "조정")
 REASONS = {
     "최초등록": ("시스템 도입 등록",),
-    "정기승급": ("근속 1년 충족",),
+    "정기승급": ("근속 3년 충족",),
     "승급보류": ("평가결과", "징계", "휴직", "기타 보류 사유"),
     "승진": ("승진 결정",),
     "조정": ("입력 오류 정정", "규정 변경", "기타"),
 }
 CHANGE_HELP = {
     "최초등록": "비어 있는 적용일을 처음 채웁니다. 직무급·단계도 함께 확인해 입력합니다.",
-    "정기승급": "같은 직무급에서 단계를 올립니다. 현 단계 적용일이 적용일로 바뀝니다.",
+    "정기승급": "같은 직무급에서 한 단계 올립니다. 다음 승급 가능일 이후만 가능하며, 그 전에 바꿔야 하는 예외는 "
+                "'조정'으로 처리합니다. 현 단계 적용일이 적용일로 바뀝니다.",
     "승급보류": "단계를 그대로 두고 보류 이력만 남깁니다. 적용일도 바뀌지 않습니다.",
     "승진": "더 높은 직무급으로 바꿉니다. 현 직무급·현 단계 적용일이 모두 적용일로 바뀝니다.",
     "조정": "잘못 입력된 직무급·단계를 바로잡습니다. 바뀐 항목의 적용일이 적용일로 바뀝니다.",
 }
-DEFAULT_GRADES = [{"name": "사원", "sort_order": 1, "max_step": 10}, {"name": "대리", "sort_order": 2, "max_step": 10},
-                  {"name": "팀장", "sort_order": 3, "max_step": 10}, {"name": "부장", "sort_order": 4, "max_step": 10}]
+DEFAULT_GRADES = [{"name": n, "sort_order": i, "max_step": 10, "step_interval_years": 3, "hold_review_years": 1}
+                  for i, n in enumerate(("사원", "대리", "팀장", "부장"), start=1)]
+RATINGS = ("S", "A", "B", "C", "D")
 MISSING = "미입력"
 
 
@@ -152,11 +158,68 @@ def grade_map(grades: Iterable[dict]) -> dict[str, dict]:
     return {g["name"]: g for g in grades}
 
 
-def review_lists(rows: Iterable[dict], today: date, grades: Iterable[dict] = DEFAULT_GRADES
-                 ) -> tuple[list[dict], list[dict]]:
-    """승급 검토 대상(현 단계 적용일 + 1년 ≤ 오늘)과 적용일 미입력 (재직자만). 표시만 하고 바꾸지 않는다."""
+def _years_of(g: dict | None, key: str, default: int) -> int:
+    return int((g or {}).get(key) or default)
+
+
+def rule_text(grades: Iterable[dict] = DEFAULT_GRADES) -> str:
+    """안내 문구용 승급 주기 (기준표 값). 모든 직무급이 같으면 '3년·1년', 다르면 직무급별."""
+    grades = list(grades)
+    pairs = {(_years_of(g, "step_interval_years", 3), _years_of(g, "hold_review_years", 1)) for g in grades}
+    if len(pairs) == 1:
+        step_y, hold_y = pairs.pop()
+        return f"현 단계 적용일로부터 만 {step_y}년, 승급보류 후에는 보류 적용일로부터 {hold_y}년"
+    each = ", ".join(f"{g['name']} {_years_of(g, 'step_interval_years', 3)}년" for g in grades)
+    holds = ", ".join(f"{g['name']} {_years_of(g, 'hold_review_years', 1)}년" for g in grades)
+    return f"현 단계 적용일로부터 만 ({each}), 승급보류 후에는 보류 적용일로부터 ({holds})"
+
+
+def last_hold(row: dict, holds: Iterable) -> date | None:
+    """현 단계 적용일 이후(같은 날 포함)의 마지막 승급보류 적용일. holds 는 이력 행 또는 날짜."""
+    since = to_date(row.get("step_since"))
+    if since is None:
+        return None
+    days = []
+    for h in holds or []:
+        if isinstance(h, dict):
+            if h.get("change_type", "승급보류") != "승급보류":
+                continue
+            h = h.get("effective_date")
+        d = to_date(h)
+        if d and d >= since:
+            days.append(d)
+    return max(days) if days else None
+
+
+def next_step_date(row: dict, holds: Iterable = (), grades: Iterable[dict] = DEFAULT_GRADES) -> date | None:
+    """다음 승급 가능일 (sql app.next_step_date 와 같은 계산). 현 단계 적용일이 비면 None."""
+    since = to_date(row.get("step_since"))
+    if since is None:
+        return None
+    g = grade_map(grades).get(row.get("grade") or "")
+    base = add_years(since, _years_of(g, "step_interval_years", 3))
+    hold = last_hold(row, holds)
+    if hold:
+        base = max(base, add_years(hold, _years_of(g, "hold_review_years", 1)))
+    return base
+
+
+def next_step_text(row: dict, holds: Iterable = (), grades: Iterable[dict] = DEFAULT_GRADES) -> str:
+    d = next_step_date(row, holds, grades)
+    return d.isoformat() if d else "적용일 미입력"
+
+
+def review_lists(rows: Iterable[dict], today: date, grades: Iterable[dict] = DEFAULT_GRADES,
+                 holds: dict | None = None) -> tuple[list[dict], list[dict], list[dict]]:
+    """(승급 검토 대상, 보류 후 재검토, 적용일 미입력). 재직자만, 표시만 하고 바꾸지 않는다.
+
+    검토 대상 = 다음 승급 가능일이 지난(오늘 포함) 직원. 그중 승급보류 이력이 있어 보류 후 재검토 주기로
+    가능일이 정해진 직원은 '보류 후 재검토'로 따로 보여 준다. holds = {직원 id: [보류 적용일, …]}.
+    """
+    grades = list(grades)
     gm = grade_map(grades)
-    due, missing = [], []
+    holds = holds or {}
+    due, rereview, missing = [], [], []
     for r in rows:
         if r.get("status") != "재직":
             continue
@@ -165,20 +228,26 @@ def review_lists(rows: Iterable[dict], today: date, grades: Iterable[dict] = DEF
             missing.append({"사번": r["employee_no"], "이름": mask_name(r["name"]), "기관": r["organizations"]["name"],
                             "직무급·단계": grade_text(r), "빈 항목": ", ".join(empty) or "직무급·단계"})
             continue
-        since = to_date(r["step_since"])
-        if add_years(since, 1) <= today:
-            top = gm.get(r["grade"], {}).get("max_step")
-            note = "최고 단계 (승진 검토)" if top and r["step"] >= top else ""
-            due.append({"사번": r["employee_no"], "이름": mask_name(r["name"]), "기관": r["organizations"]["name"],
-                        "직무급·단계": grade_text(r), "현 단계 적용일": since.isoformat(),
-                        "경과": f"{(today - since).days // 365}년 {((today - since).days % 365) // 30}개월",
-                        "비고": note})
-    return due, missing
+        nxt = next_step_date(r, holds.get(r["id"], ()), grades)
+        if nxt is None or nxt > today:
+            continue
+        top = gm.get(r["grade"], {}).get("max_step")
+        row = {"사번": r["employee_no"], "이름": mask_name(r["name"]), "기관": r["organizations"]["name"],
+               "직무급·단계": grade_text(r), "현 단계 적용일": str(r["step_since"])[:10],
+               "다음 승급 가능일": nxt.isoformat(),
+               "비고": "최고 단계 (승진 검토)" if top and r["step"] >= top else ""}
+        hold = last_hold(r, holds.get(r["id"], ()))
+        if hold:
+            rereview.append({**row, "마지막 보류": hold.isoformat()})
+        else:
+            due.append(row)
+    return due, rereview, missing
 
 
 def grade_problems(current: dict, change_type: str | None, to_grade: str | None, to_step: int | None,
                    effective: date | None, reason: str | None, grade_since: date | None,
-                   grades: Iterable[dict] = DEFAULT_GRADES, today: date | None = None) -> list[str]:
+                   grades: Iterable[dict] = DEFAULT_GRADES, today: date | None = None,
+                   next_date: date | None = None) -> list[str]:
     """직무급·단계 변경 입력 검사 (DB 함수 change_employee_grade 와 같은 규칙)."""
     today = today or date.today()
     gm = grade_map(grades)
@@ -221,11 +290,11 @@ def grade_problems(current: dict, change_type: str | None, to_grade: str | None,
     elif change_type == "정기승급":
         if to_grade != cur_grade:
             problems.append("정기승급은 직무급을 바꾸지 않습니다. 직무급을 바꾸려면 '승진' 또는 '조정'을 고르세요.")
-        elif int(to_step) <= (cur_step or 0):
-            problems.append(f"정기승급은 현재 단계({cur_step})보다 높은 단계로만 바꿀 수 있습니다.")
-        step_since = to_date(current.get("step_since"))
-        if effective and step_since and effective <= step_since:
-            problems.append(f"적용일은 현 단계 적용일({step_since.isoformat()}) 이후여야 합니다.")
+        elif int(to_step) != (cur_step or 0) + 1:
+            problems.append(f"정기승급은 한 단계({cur_step} → {(cur_step or 0) + 1})씩만 올릴 수 있습니다. "
+                            "그 밖의 변경은 '조정'으로 처리하세요.")
+        if effective and next_date and effective < next_date:
+            problems.append(f"다음 승급 가능일({next_date.isoformat()}) 이후에 정기승급할 수 있습니다.")
     elif change_type == "승진":
         cur = gm.get(cur_grade or "")
         if cur and g["sort_order"] <= cur["sort_order"]:
@@ -265,5 +334,41 @@ def history_rows(history: Iterable[dict], me: str | None = None, for_admin: bool
         if for_admin:
             row["처리자"] = "나" if me and h.get("processed_by") == me else "관리자"
             row["처리 일시"] = str(h.get("processed_at") or "")[:16].replace("T", " ")
+        out.append(row)
+    return out
+
+
+# ---------------------------------------------------------------------------
+# 평가 등급 (S·A·B·C·D만, 점수·내용 없음)
+# ---------------------------------------------------------------------------
+def rating_problems(year: int | None, rating: str | None, today: date | None = None) -> list[str]:
+    today = today or date.today()
+    problems = []
+    if not year or not 2000 <= int(year) <= today.year:
+        problems.append("평가 연도를 선택하세요.")
+    if rating not in RATINGS:
+        problems.append("등급을 선택하세요 (S·A·B·C·D).")
+    return problems
+
+
+def rating_for(evaluations: Iterable[dict], year: int) -> str | None:
+    for e in evaluations:
+        if int(e["eval_year"]) == int(year):
+            return e["rating"]
+    return None
+
+
+def hold_eval_year(effective: date | None, today: date | None = None) -> int:
+    """승급보류(평가결과)의 근거가 되는 평가 연도 = 적용일 전년도."""
+    return (effective or today or date.today()).year - 1
+
+
+def rating_rows(evaluations: Iterable[dict], me: str | None = None, for_admin: bool = True) -> list[dict]:
+    out = []
+    for e in sorted(evaluations, key=lambda e: int(e["eval_year"]), reverse=True):
+        row = {"평가 연도": f"{e['eval_year']}년", "등급": e["rating"]}
+        if for_admin:
+            row["입력자"] = "나" if me and e.get("entered_by") == me else "관리자"
+            row["입력 일시"] = str(e.get("entered_at") or "")[:16].replace("T", " ")
         out.append(row)
     return out

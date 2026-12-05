@@ -123,7 +123,7 @@ create table if not exists public.employee_grade_history (
     to_step         smallint,
     effective_date  date        not null,                                   -- 적용일
     reason_code     text        not null check (reason_code in (
-                        '시스템 도입 등록', '근속 1년 충족', '평가결과', '징계', '휴직', '기타 보류 사유',
+                        '시스템 도입 등록', '근속 3년 충족', '평가결과', '징계', '휴직', '기타 보류 사유',
                         '승진 결정', '입력 오류 정정', '규정 변경', '기타')),
     processed_by    uuid        default app.app_user_id() references auth.users (id) on delete set null,   -- 처리자
     processed_at    timestamptz not null default now()                       -- 처리 일시
@@ -136,7 +136,7 @@ create or replace function app.grade_reason_ok(p_change_type text, p_reason_code
 returns boolean language sql immutable as $$
   select case p_change_type
     when '최초등록' then p_reason_code in ('시스템 도입 등록')
-    when '정기승급' then p_reason_code in ('근속 1년 충족')
+    when '정기승급' then p_reason_code in ('근속 3년 충족')
     when '승급보류' then p_reason_code in ('평가결과', '징계', '휴직', '기타 보류 사유')
     when '승진'     then p_reason_code in ('승진 결정')
     when '조정'     then p_reason_code in ('입력 오류 정정', '규정 변경', '기타')

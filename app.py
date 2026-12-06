@@ -65,15 +65,16 @@ def login_page() -> None:
                     auth.login(result)
                     st.rerun()
 
+        st.warning("모든 데이터는 가상입니다. 실제 개인정보를 입력하지 마세요.", icon=":material/info:")
         with st.expander("개인정보 처리 안내"):
             st.markdown(PRIVACY_NOTICE)
         if db.is_configured():
             with st.expander("시연 계정"):
-                st.table([{"계정": u.employee_no, "구분": "관리자" if u.is_official else "근로자", "역할": u.role_label}
-                          for u in auth.DEMO_USERS.values()])
-                st.caption("비밀번호는 제출 자료(README)의 시연 안내를 확인하세요.")
+                st.table([{"계정": no, "구분": kind, "설명": desc} for no, kind, desc in auth.DB_DEMO_ACCOUNTS])
+                st.caption(auth.DEMO_PASSWORD_GUIDE + " 시연 계정은 비밀번호를 바꿀 수 없습니다.")
         else:
-            with st.expander(f"시연 계정 5종 (비밀번호 공통: {auth.DEMO_PASSWORD})"):
+            with st.expander("시연 계정 5종 (오프라인 시연 모드)"):
+                st.caption(auth.DEMO_PASSWORD_GUIDE)
                 st.table(
                     [
                         {"사번": u.employee_no, "역할": u.role_label, "기관": u.org_name}
@@ -132,7 +133,7 @@ if user is not None and not auth.touch():
 
 if user is None:
     nav = st.navigation([st.Page(login_page, title="로그인", icon=":material/login:")], position="hidden")
-elif user.must_change_password:
+elif user.must_change_password and not user.is_demo_account:     # 시연 계정은 첫 로그인 비밀번호 변경을 건너뛴다
     nav = st.navigation([st.Page(password_change_page, title="비밀번호 변경", icon=":material/key:")], position="hidden")
 elif not user.privacy_ack:
     nav = st.navigation([st.Page(privacy_ack_page, title="개인정보 처리 안내", icon=":material/privacy_tip:")],

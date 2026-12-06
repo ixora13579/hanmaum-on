@@ -87,7 +87,7 @@ def summary_line(fc: dict | None, air: dict | None) -> str:
 def data_notice(results: Iterable[ApiResult]) -> tuple[str, str] | None:
     """샘플 데이터가 섞였을 때 화면 상단 안내 (종류, 문구). 모두 실데이터면 None.
 
-    - 인증키·요청 주소 미설정: 설정하면 실데이터로 바뀐다는 안내
+    - 인증키·요청 주소 미설정: 항목별로 어떤 설정이 없는지 보여 주고, 설정하면 실데이터로 바뀐다는 안내
     - 그 밖(응답 실패·시간 초과·주소 미설정 등): '정보를 불러올 수 없습니다' (설계서 8장)
     """
     samples = [r for r in results if r is not None and not r.is_live]
@@ -96,12 +96,13 @@ def data_notice(results: Iterable[ApiResult]) -> tuple[str, str] | None:
     missing = [r for r in samples if (r.reason or "").startswith(NOT_CONFIGURED_PREFIXES)]
     failed = [r for r in samples if r not in missing]
     parts = []
-    if missing:
-        parts.append("공공데이터 인증키가 아직 설정되지 않아 **샘플(가상) 데이터**를 표시합니다. "
-                     "인증키(일부 자료는 요청 주소)를 설정하면 실제 자료로 바뀝니다.")
+    if missing:                                        # 항목별 실제 이유 (설정 이름만, 키 값은 없음)
+        items = "; ".join(sorted({f"{r.provider} — {r.reason}" for r in missing}))
+        parts.append(f"다음 자료는 설정이 없어 **샘플(가상) 데이터**로 표시합니다: {items}. "
+                     "해당 설정을 넣으면 실제 자료로 바뀝니다.")
     if failed:
-        names = ", ".join(sorted({r.provider for r in failed}))
-        parts.append(f"일부 정보를 불러올 수 없습니다({names}). 잠시 후 다시 확인하세요. "
+        items = "; ".join(sorted({f"{r.provider} — {r.reason or '응답 없음'}" for r in failed}))
+        parts.append(f"일부 정보를 불러올 수 없습니다({items}). 잠시 후 다시 확인하세요. "
                      "그동안 샘플(가상) 데이터를 표시합니다.")
     return ("warning" if failed else "info"), "  \n".join(parts)
 

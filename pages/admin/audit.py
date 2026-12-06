@@ -53,7 +53,7 @@ else:
         "시각": datetime.fromisoformat(r["at"].replace("Z", "+00:00")).astimezone(KST).strftime("%Y-%m-%d %H:%M:%S"),
         "행위자": who.get(r["actor_id"], "(시스템·SQL)" if not r["actor_id"] else "(알 수 없음)"),
         "행위": r["action"],
-        "대상": f"{r['target_type'] or ''} {r['target_id'] or ''}".strip(),
+        "대상": audit.target_label(r["target_type"], r["target_id"]),
         "내용": ", ".join(f"{k}" for k in (r.get("detail") or {}).get("changed", [])) or "",
     } for r in rows])
     st.dataframe(df, hide_index=True, width="stretch")

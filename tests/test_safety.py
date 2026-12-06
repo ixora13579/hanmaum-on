@@ -60,7 +60,8 @@ def test_risk_and_summary_text():
 def test_data_notice_distinguishes_missing_key_and_failure():
     assert safety.data_notice([result("live"), result("live")]) is None
     kind, text = safety.data_notice([result(), result("live")])
-    assert kind == "info" and "인증키" in text and "실제 자료로 바뀝니다" in text
+    assert kind == "info" and "인증키 미설정" in text and "실제 자료로 바뀝니다" in text
+    assert "아직 설정되지 않아" not in text                            # 뭉뚱그린 안내가 아니라 항목별 이유
     kind, text = safety.data_notice([result(reason="시간 초과", provider="한국환경공단 에어코리아")])
     assert kind == "warning" and "정보를 불러올 수 없습니다" in text and "에어코리아" in text
     assert safety.data_notice([None, result("live")]) is None
@@ -122,7 +123,8 @@ def test_safety_page_without_key_shows_samples_notice_and_sources(monkeypatch, c
     at = run(user)
     assert not at.exception, [e.value for e in at.exception]
     body = texts(at)
-    assert "인증키가 아직 설정되지 않아" in body
+    assert "설정이 없어 **샘플(가상) 데이터**" in body or "설정이 없어 샘플(가상) 데이터" in body
+    assert "인증키 미설정" in body and "아직 설정되지 않아" not in body
     assert "불러올 수 없습니다" not in body and not at.warning      # 키가 없을 뿐이면 경고가 아니라 안내
     for src in ("자료: 기상청 · 샘플(가상) 데이터", "자료: 한국환경공단 에어코리아 · 샘플(가상) 데이터",
                 "자료: 한국산업안전보건공단 · 샘플(가상) 데이터", "자료: 행정안전부 · 샘플(가상) 데이터"):
@@ -162,3 +164,14 @@ def test_demo_mode_uses_default_point(monkeypatch):
 def test_page_does_not_use_streamlit_cache():
     src = (ROOT / "pages" / "safety.py").read_text(encoding="utf-8")
     assert "st.cache_data" not in src and "st.cache_resource" not in src and "service_role" not in src
+
+
+def test_empty_live_disaster_cases_are_labelled_as_sample():
+    """실제 응답이 비어 샘플 사례를 보여 주면 출처에도 샘플 표시 (가상 사례가 실제 자료처럼 보이지 않게)."""
+    from core import apis
+
+    client = apis.PublicApiClient(settings=lambda name: None, use_cache=False)
+    live_empty = apis.ApiResult("disaster_cases", "한국산업안전보건공단", "live", [], client.disaster_cases().fetched_at)
+    client.disaster_cases = lambda limit=20: live_empty
+    r = client.today_disaster_case()
+    assert not r.is_live and r.data and safety.source_caption(r).endswith("샘플(가상) 데이터")

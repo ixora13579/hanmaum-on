@@ -711,7 +711,10 @@ class PublicApiClient:
     def today_disaster_case(self, today: date | None = None) -> ApiResult:
         """오늘의 재해사례 1건 (TBM용). 날짜로 고르므로 하루 동안 같은 사례가 나온다."""
         res = self.disaster_cases()
-        cases = res.data or [dict(x) for x in _samples()["disaster_cases"]]
+        if not res.data:                       # 실제 응답이 비었으면 샘플 사례를 쓰고 출처도 샘플로 표시
+            res = ApiResult(res.name, res.provider, "sample", [dict(x) for x in _samples()["disaster_cases"]],
+                            res.fetched_at, res.reason or "응답에 재해사례 없음")
+        cases = res.data
         day = today or self._clock().date()
         pick = cases[day.toordinal() % len(cases)]
         return ApiResult("today_disaster_case", res.provider, res.source, pick, res.fetched_at, res.reason)

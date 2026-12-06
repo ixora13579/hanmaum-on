@@ -112,22 +112,29 @@ def show(items: list[dict], empty: str) -> None:
         render(n)
 
 
-tab_names = ["전체 공고", "우리 기관"] + (["관리 범위 공고", "공고 작성"] if can_write else [])
+# 게시가 끝난(마감된) 공고는 기본 목록에서 빼고 '지난 공고' 탭에 모은다
+current = [n for n in visible if not n["_closed"]]
+closed = [n for n in visible if n["_closed"]]
+tab_names = ["전체 공고", "우리 기관"] + (["관리 범위 공고"] if can_write else []) + [f"지난 공고 ({len(closed)})"]     + (["공고 작성"] if can_write else [])
 tabs = st.tabs(tab_names)
 with tabs[0]:
-    show([n for n in visible if n["is_global"]], "전체 공고가 없습니다.")
+    show([n for n in current if n["is_global"]], "전체 공고가 없습니다.")
 with tabs[1]:
-    show([n for n in visible if not n["is_global"] and my_org_id in n["_targets"]], "우리 기관 공고가 없습니다.")
-
+    show([n for n in current if not n["is_global"] and my_org_id in n["_targets"]], "우리 기관 공고가 없습니다.")
 if can_write:
     with tabs[2]:
-        others = [n for n in visible if not n["is_global"] and my_org_id not in n["_targets"]]
+        others = [n for n in current if not n["is_global"] and my_org_id not in n["_targets"]]
         show(others, "관리 범위 안의 다른 기관 공고가 없습니다.")
+with tabs[3 if can_write else 2]:
+    st.caption("게시 기간이 끝난 공고입니다.")
+    show(closed, "지난 공고가 없습니다.")
+
+if can_write:
 
     # -------------------------------------------------------------------------
     # 공고 작성
     # -------------------------------------------------------------------------
-    with tabs[3]:
+    with tabs[4]:
         types = (["일반", "안전", "산안위"] if comm_scopes else []) + (["전체"] if is_sysadmin else [])
         type_ = st.radio("유형", types, horizontal=True)
         is_global = type_ == "전체"

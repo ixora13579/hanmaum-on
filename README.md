@@ -28,8 +28,8 @@ uv run pytest                   # 테스트
 
 - **Supabase 연결 시**: Supabase Auth 로 로그인합니다. 비밀번호는 `scripts/create_demo_auth_users.py` 로
   정한 공통 비밀번호이며 제출 자료에서 따로 안내합니다. 시연 계정은 비밀번호를 바꿀 수 없습니다.
-- **Supabase 미연결 시**: 위 5개 계정으로 세션 기반 임시 로그인 (비밀번호 `demo1234`).
-  Supabase 가 설정되어 있으면 이 임시 비밀번호로는 로그인되지 않습니다.
+- **Supabase 미연결 시**: 위 5개 계정으로 세션 기반 임시 로그인. 비밀번호는 제출 설명서의 시연 안내를 확인하세요.
+  Supabase 가 설정되어 있으면 이 임시 로그인은 쓰이지 않습니다.
 
 로그인 흐름: 사번(관리자는 계정번호) → `사번@hanmaum.local` 로 Supabase Auth 로그인 → `my_profile()` 로 정보·권한 조회 →
 (필요 시) 첫 로그인 비밀번호 변경 → 개인정보 처리 안내 확인 → 계정 유형별 홈(근로자 홈 / 관리자 홈).
@@ -43,9 +43,10 @@ Supabase 대시보드에서 자가 가입(Allow new users to sign up)은 꺼 둡
 
 SQL Editor 실행 순서: `sql/01_tables.sql` → `02_rls.sql` → `03_functions.sql` → `04_seed.sql` →
 `05_seed_demo_workers.sql` → `06_grades.sql`(직무급·단계·이력) → `07_step_rules.sql`(승급 주기·평가 등급) →
-`08_certificate_files.sql`(증명서 PDF 버킷·정책) → `09_certificate_issuing.sql`(명의·발급번호·수령 방법) →
+`08_certificate_files.sql`(증명서 PDF 버킷·정책) → `09_certificate_issuing.sql`(명의·발급번호·수령 방법) → `10_corrections.sql`(정정 기능·공고 정리) →
 (검증) `sql/tests/test_demo_workers.sql`, `test_grades.sql`, `test_step_rules.sql`, `test_certificate_files.sql`,
-`test_certificate_issuing.sql`. 03·08 을 다시 실행했다면 09 도 이어서 실행합니다(증명서 발급 함수를 09 가 바꿉니다). 06 을 다시 실행했다면 07 도 이어서 실행합니다. 모두 여러 번 실행해도 됩니다.
+`test_certificate_issuing.sql`, `test_corrections.sql`. 03·06·07·08·09 를 다시 실행했다면 그 뒤 파일(…→10)도
+이어서 실행합니다(뒤 파일이 앞 파일의 함수를 바꿉니다). 06 을 다시 실행했다면 07 도 이어서 실행합니다. 모두 여러 번 실행해도 됩니다.
 이전 버전 DB 에서 다시 실행하면 04_seed 가 관리자 시연 계정을 근로자 명부에서 분리하고 처리 이력을 채웁니다.
 
 ## 공공 API 연동 (안전보건 화면)

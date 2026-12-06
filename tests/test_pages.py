@@ -110,6 +110,7 @@ FAKE = {
                            {"name": "대리", "sort_order": 2, "max_step": 10, "step_interval_years": 3, "hold_review_years": 1}],
     "grade_history": lambda eid: [],
     "scope_holds": lambda: {},
+    "certificate_file_history": lambda ids: [],
     "role_grants_list": lambda: [{"id": 1, "user_id": "00000000-0000-0000-0000-000000000001", "area": "인사복무",
                                   "scope_path": "HQ.B.B1", "scope_mode": "self", "granted_at": "2026-11-26T00:00:00+00:00",
                                   "expires_at": None, "memo": None}],
@@ -199,8 +200,9 @@ def test_certificate_tab_offers_download_for_issued_only(fake_db):
 
 def test_admin_approvals_has_certificate_issue_buttons(fake_db):
     at = run_page("pages/admin/approvals.py", ORG2)
-    labels = [b.label for b in at.button]
-    assert "발급" in labels
+    issue = [b for b in at.button if b.label == "③ 발급"]
+    assert issue and issue[0].disabled                                  # PDF 가 없으면 발급 불가
+    assert any("실제 직인 스캔본을 시연 환경에 올리지 마세요" in w.value for w in at.warning)
 
 
 def test_system_admin_pages_never_load_individual_ratings(fake_db, monkeypatch):

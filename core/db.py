@@ -275,7 +275,7 @@ def pending_counts() -> dict[str, int]:
 
 # --- 증명서 발급 신청 (재직·경력증명서, 설계서 5.2.8) ------------------------------
 _CERT_COLS = ("id, employee_id, cert_type, purpose, submit_to, copies, status, decision_reason, issue_no, "
-              "issued_at, created_at")
+              "issued_at, created_at, file_path, file_uploaded_at, file_sha256")
 _CERT_WITH_EMP = _CERT_COLS + (", employees!inner(employee_no, name, job_type, hire_date, retire_date, status, "
                                "organizations!inner(name, path))")
 
@@ -311,6 +311,60 @@ def scope_certificates(statuses: tuple[str, ...] | None = None) -> list[dict]:
     if statuses:
         q = q.in_("status", list(statuses))
     return _run(q) or []
+
+
+# --- 증명서 직인 스캔 PDF (설계서 5.2.8, sql/08_certificate_files.sql) ---------------------------
+# 비공개 버킷 'certificates'. 올리기·내려받기 권한은 storage.objects 정책(관할 '인사복무' 관리자 / 신청 직원 본인)이
+# 정한다. 파일 내용은 캐시하지 않고, 내려받기는 60초 signed URL 로만 한다 (공개 URL 은 쓰지 않는다).
+CERT_BUCKET = "certificates"
+SIGNED_URL_SECONDS = 60
+
+
+def upload_certificate_pdf(path: str, data: bytes) -> None:
+    """Storage 에 PDF 를 올린다 (덮어쓰기 없음). 실패하면 이유만 담은 DataError."""
+    try:
+        _client().storage.from_(CERT_BUCKET).upload(
+            path, data, {"content-type": "application/pdf", "upsert": "false"})
+    except NotConnected:
+        raise
+    except Exception as e:
+        log_error(e, "storage.upload")
+        raise DataError("파일을 올리지 못했습니다. 권한(관할 담당자)과 파일(PDF, 5MB 이하)을 확인하세요.") from e
+
+
+def attach_certificate_file(cert_id: int, path: str, sha256: str) -> None:
+    """올린 파일을 신청에 연결 (발급 전, 다시 올리면 바뀜). 로그기록은 DB 함수가 남긴다."""
+    _run(_client().rpc("attach_certificate_file", {"p_request_id": cert_id, "p_path": path, "p_sha256": sha256}))
+
+
+def reissue_certificate(cert_id: int, path: str, sha256: str) -> str:
+    """재발급: 이전 파일은 이력으로, 새 파일·새 발급번호. 새 발급번호를 돌려준다."""
+    return _run(_client().rpc("reissue_certificate", {"p_request_id": cert_id, "p_path": path, "p_sha256": sha256}))
+
+
+def certificate_signed_url(cert_id: int, path: str) -> str:
+    """60초 동안만 쓸 수 있는 내려받기 주소. 만들 때 로그기록(신청 번호와 행위만)을 남긴다."""
+    try:
+        res = _client().storage.from_(CERT_BUCKET).create_signed_url(path, SIGNED_URL_SECONDS)
+    except NotConnected:
+        raise
+    except Exception as e:
+        log_error(e, "storage.sign")
+        raise DataError("내려받을 수 없습니다. 권한이 없거나 파일이 없습니다.") from e
+    url = (res or {}).get("signedURL") or (res or {}).get("signedUrl")
+    if not url:
+        raise DataError("내려받을 수 없습니다. 권한이 없거나 파일이 없습니다.")
+    write_audit("증명서 내려받기", "certificate_requests", str(cert_id), {})
+    return url
+
+
+def certificate_file_history(cert_ids: list[int]) -> list[dict]:
+    """재발급으로 바뀐 이전 파일 이력 (신청을 볼 수 있는 사람만, RLS)."""
+    if not cert_ids:
+        return []
+    return _run(_client().table("certificate_file_history")
+                .select("id, request_id, issue_no, file_path, file_uploaded_at, issued_at, replaced_at")
+                .in_("request_id", cert_ids).order("replaced_at", desc=True)) or []
 
 
 def scope_union_time_off() -> list[dict]:

@@ -153,7 +153,9 @@ with tab_cert:
                 done = bool(c.get("received_at"))
                 (st.success if done else st.info)(certificates.receive_status(c)
                                                   + ("" if done else " — 담당 부서에서 직인을 찍은 원본을 받으세요."))
-            if c["status"] == "발급" and c.get("file_path"):
+            if c["status"] == "발급" and c.get("file_voided_at"):
+                st.warning("올라온 파일이 무효 처리되어 내려받을 수 없습니다. 관할 담당자가 재발급하면 다시 받을 수 있습니다.")
+            elif c["status"] == "발급" and c.get("file_path"):
                 if st.button("증명서 PDF 내려받기", key=f"dl_{c['id']}", type="primary"):
                     try:
                         url = db.certificate_signed_url(c["id"], c["file_path"])

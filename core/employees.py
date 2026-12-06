@@ -184,8 +184,8 @@ def last_hold(row: dict, holds: Iterable) -> date | None:
     days = []
     for h in holds or []:
         if isinstance(h, dict):
-            if h.get("change_type", "승급보류") != "승급보류":
-                continue
+            if h.get("change_type", "승급보류") != "승급보류" or h.get("cancelled_at"):
+                continue                                   # 정정 취소된 보류는 세지 않는다
             h = h.get("effective_date")
         d = to_date(h)
         if d and d >= since:
@@ -320,6 +320,11 @@ def default_step(current: dict, change_type: str, max_step: int = 10) -> int:
     return cur
 
 
+def strike(text: str) -> str:
+    """표 안에서 줄 긋기 (정정 취소된 이력). 글자마다 취소선 결합 문자를 붙인다."""
+    return "".join(ch + "̶" for ch in str(text)) if text else text
+
+
 def reason_label(code: str) -> str:
     """이력 표의 사유 표시. 구 규정 사유는 '(구 규정)'을 붙인다."""
     return LEGACY_REASONS.get(code, code)
@@ -341,6 +346,11 @@ def history_rows(history: Iterable[dict], me: str | None = None, for_admin: bool
         if for_admin:
             row["처리자"] = "나" if me and h.get("processed_by") == me else "관리자"
             row["처리 일시"] = str(h.get("processed_at") or "")[:16].replace("T", " ")
+        if h.get("cancelled_at"):                            # 정정 취소: 지우지 않고 줄 그어 보여 준다
+            row = {k: strike(v) for k, v in row.items()}
+            row["상태"] = f"정정 취소 ({str(h['cancelled_at'])[:10]}" + (f", {h['cancel_reason']})" if h.get("cancel_reason") else ")")
+        else:
+            row["상태"] = "유효"
         out.append(row)
     return out
 

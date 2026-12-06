@@ -60,6 +60,7 @@ MENUS: dict[str, tuple[str, str, str]] = {
     "employees": ("pages/admin/employees.py", "직원관리", ":material/badge:"),
     "roles": ("pages/admin/roles.py", "권한관리", ":material/admin_panel_settings:"),
     "audit": ("pages/admin/audit.py", "로그기록", ":material/fact_check:"),
+    "corrections": ("pages/admin/corrections.py", "정정", ":material/edit_note:"),
     # 공통
     "notices": ("pages/notices.py", "공고", ":material/campaign:"),
     "community": ("pages/community.py", "커뮤니티", ":material/forum:"),
@@ -81,7 +82,7 @@ ROLE_MENUS: dict[str, list[str]] = {
     "hq_admin": _ORG_ADMIN,
     # 권한 매트릭스: 시스템 관리자는 전체 통계·로그·권한·전체 공고. 승인·개인별 상세는 하지 않는다
     "system_admin": ["admin_home", "headcount", "employees", "notices", "community", "safety",
-                     "roles", "audit", "settings"],
+                     "roles", "audit", "corrections", "settings"],
     "official": ["admin_home", "notices", "safety", "settings"],
 }
 
@@ -161,6 +162,20 @@ class Login:
 class LoginUnavailable(Exception):
     """로그인 서버 연결 문제 (사번·비밀번호 오류와 구분)."""
 
+
+# 로그인 화면 '시연 계정' 안내 (실제 DB 의 시연 계정과 같게. 비밀번호는 적지 않는다)
+DB_DEMO_ACCOUNTS = [
+    ("demo-admin", "관리자", "시스템 관리자: 전체 통계·로그기록·권한관리·정정 (개인별 상세 없음)"),
+    ("demo-hq", "관리자", "본부 관리자 (본부만)"),
+    ("demo-org1", "관리자", "B기관 관리자 (B기관과 하위 기관: B-1·B-2·B-1 가상사무소)"),
+    ("demo-org2", "관리자", "B-1기관 관리자 (B-1기관만)"),
+    ("demo-worker", "근로자", "B-1기관 근로자"),
+    ("demo-worker5", "근로자", "B-1기관 근로자"),
+    ("demo-worker6", "근로자", "B-1기관 근로자 (증명서 신청 시연)"),
+    ("demo-worker9", "근로자", "B-2기관 근로자"),
+    ("demo-worker1 ~ 20", "근로자", "가상 근로자 (demo-worker20 은 퇴직자라 로그인 불가)"),
+]
+DEMO_PASSWORD_GUIDE = "비밀번호는 제출 설명서의 시연 안내를 확인하세요."
 
 # 시연 모드(Supabase 미설정) 전용. Supabase 가 설정되면 쓰이지 않는다.
 DEMO_PASSWORD = "demo1234"

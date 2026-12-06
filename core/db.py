@@ -276,7 +276,7 @@ def pending_counts() -> dict[str, int]:
 # --- 증명서 발급 신청 (재직·경력증명서, 설계서 5.2.8) ------------------------------
 _CERT_COLS = ("id, employee_id, cert_type, purpose, submit_to, copies, status, decision_reason, issue_no, "
               "issued_at, created_at, file_path, file_uploaded_at, file_sha256, receive_method, signer_name, "
-              "issue_org_id, received_at, first_downloaded_at")
+              "issue_org_id, received_at, first_downloaded_at, file_voided_at, file_void_reason")
 _CERT_WITH_EMP = _CERT_COLS + (", employees!inner(employee_no, name, job_type, hire_date, retire_date, status, "
                                "organizations!inner(name, path))")
 
@@ -438,7 +438,7 @@ def grade_history(employee_id: int) -> list[dict]:
     """직무급·단계 변경 이력 (적용일 최신순). 본인 또는 관리 범위 관리자만 (RLS)."""
     return _run(_client().table("employee_grade_history")
                 .select("id, change_type, from_grade, to_grade, from_step, to_step, effective_date, reason_code, "
-                        "processed_by, processed_at")
+                        "processed_by, processed_at, cancelled_at, cancel_reason")
                 .eq("employee_id", employee_id)
                 .order("effective_date", desc=True).order("id", desc=True)) or []
 
@@ -446,7 +446,7 @@ def grade_history(employee_id: int) -> list[dict]:
 def scope_holds() -> dict[int, list[str]]:
     """관리 범위 직원의 승급보류 적용일 {직원 id: [적용일, …]} (보류 후 재검토 판단용)."""
     rows = _run(_client().table("employee_grade_history").select("employee_id, effective_date")
-                .eq("change_type", "승급보류")) or []
+                .eq("change_type", "승급보류").is_("cancelled_at", "null")) or []
     out: dict[int, list[str]] = {}
     for r in rows:
         out.setdefault(r["employee_id"], []).append(r["effective_date"])
@@ -511,6 +511,28 @@ def update_role_grant(grant_id: int, values: dict) -> None:
     data = _run(_client().table("role_grants").update(values).eq("id", grant_id))
     if not data:
         raise DataError("처리할 수 없는 권한입니다. 본인 권한이거나 권한이 없습니다.")
+
+
+# --- 정정 (시스템 관리자, sql/10_corrections.sql). 사번·발급번호로 찾은 그 1건만, 찾은 것도 로그기록 -------
+def correction_lookup_grade(employee_no: str) -> list[dict]:
+    """사번으로 그 직원의 직무급·단계 이력만 (이름 없음). 조회는 DB 가 로그기록에 남긴다."""
+    return _run(_client().rpc("correction_lookup_grade", {"p_employee_no": employee_no.strip()})) or []
+
+
+def cancel_grade_history(history_id: int, reason: str) -> None:
+    """직무급·단계 이력 정정 취소 (가장 최근 이력부터, 사유 필수). 직원 값은 직전 상태로 되돌아간다."""
+    _run(_client().rpc("cancel_grade_history", {"p_history_id": history_id, "p_reason": reason.strip()}))
+
+
+def correction_lookup_certificate(issue_no: str) -> dict | None:
+    """발급번호로 그 증명서 1건만 (이름·파일 경로 없음). 조회는 DB 가 로그기록에 남긴다."""
+    rows = _run(_client().rpc("correction_lookup_certificate", {"p_issue_no": issue_no.strip()})) or []
+    return rows[0] if rows else None
+
+
+def void_certificate_file(cert_id: int, reason: str) -> None:
+    """증명서 파일 무효 처리 (파일은 지우지 않음, 사유 필수)."""
+    _run(_client().rpc("void_certificate_file", {"p_request_id": cert_id, "p_reason": reason.strip()}))
 
 
 def scope_quotas(year: int) -> list[dict]:

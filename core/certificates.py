@@ -153,6 +153,9 @@ def file_caption(cert: dict) -> str:
     """올린 파일 요약 (파일 이름·경로는 보이지 않고 올린 시각과 확인값 앞자리만)."""
     if not cert.get("file_path"):
         return "올린 파일 없음"
+    if cert.get("file_voided_at"):
+        return (f"올린 파일 무효 처리됨 ({str(cert['file_voided_at'])[:10]}"
+                + (f", 사유: {cert['file_void_reason']}" if cert.get("file_void_reason") else "") + ") — 다시 올리거나 재발급하세요")
     at = str(cert.get("file_uploaded_at") or "")[:16].replace("T", " ")
     return f"올린 파일 있음 · {at} · 확인값 {str(cert.get('file_sha256') or '')[:8]}"
 
@@ -190,6 +193,11 @@ def signer_for(orgs: dict[str, dict], path: str | None) -> str | None:
     return (orgs.get(signer_path(path) or "") or {}).get("signer_name")
 
 
+def has_valid_file(cert: dict) -> bool:
+    """내려받을 수 있는 파일이 있는지 (무효 처리된 파일 제외)."""
+    return bool(cert.get("file_path")) and not cert.get("file_voided_at")
+
+
 def is_legacy_no(issue_no: str | None) -> bool:
     return bool(issue_no) and str(issue_no).startswith("HM-")
 
@@ -213,6 +221,8 @@ def receive_status(cert: dict) -> str:
         return "수령 완료" if cert.get("received_at") else "발급 완료 · 방문 수령 대기"
     if not cert.get("file_path"):
         return "예전 방식 발급 (PDF 없음)"
+    if cert.get("file_voided_at"):
+        return "파일 무효 · 재발급 대기"
     return "내려받음" if cert.get("first_downloaded_at") else "발급 완료 · 내려받기 전"
 
 

@@ -170,8 +170,8 @@ with sub_issue:
     st.caption(f"발급기관: {user.org_name} · 명의: {my_signer or '등록되지 않음 (시스템 관리자에게 문의)'} "
                "— [발급]을 누르는 관리자의 소속 기관 기준으로 DB 가 기록합니다.")
     st.warning("실제 직인 스캔본을 시연 환경에 올리지 마세요. 시연에는 data/samples/ 의 가상 증명서 PDF 를 쓰세요.")
-    st.caption("파일 끌어놓기 칸의 영어 안내(Drag and drop / Browse files)는 Streamlit 기본 문구입니다. "
-               "PDF(.pdf), 5MB 이하만 올릴 수 있습니다.")
+    st.caption("파일 칸의 [Upload] 버튼은 Streamlit 기본 문구입니다. 눌러서 PDF 를 고르세요. "
+                "PDF(.pdf), 5MB 이하만 올릴 수 있습니다.")
     st.markdown("#### 발급 대기")
     if not certs:
         st.info("발급 대기 중인 증명서 신청이 없습니다.")
@@ -196,13 +196,13 @@ with sub_issue:
             if problems and st.session_state.get(f"cert_file_{c['id']}") is not None:
                 for p in problems:
                     st.error(p)
-            if c.get("file_path"):
+            if c.get("file_path"):                       # 담당자는 무효 파일도 확인용으로 볼 수 있다
                 _signed_link(c["id"], c["file_path"], f"cert_view_{c['id']}")
             reason = st.text_input("반려 사유 (반려 시 필수)", key=f"cert_reason_{c['id']}", max_chars=200,
                                    placeholder="반려할 때만 입력")
             b1, b2, _ = st.columns([1, 1, 3])
             visit = c.get("receive_method") == certificates.RECEIVE_VISIT
-            need_pdf = not visit and not c.get("file_path")
+            need_pdf = not visit and not certificates.has_valid_file(c)
             if visit and not c.get("file_path"):
                 st.caption("방문 수령(원본) 신청은 PDF 없이 발급할 수 있습니다. 발급 뒤 원본을 건네면 [수령 완료]를 누르세요.")
             if b1.button("③ 발급", key=f"cert_ok_{c['id']}", type="primary", disabled=need_pdf,

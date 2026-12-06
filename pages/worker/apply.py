@@ -18,7 +18,7 @@ from core import db, rules, service
 from core.ui import guard, hero, need_supabase, page_link, show_error
 
 user = guard("my_apply")
-hero("휴가·복무 신청", "사용할(또는 이미 사용한) 날짜를 입력해 신청하면 관할 관리자가 승인합니다.")
+hero("휴가·복무 신청", "사용할(또는 이미 사용한) 날짜를 입력해 신청하면 담당자가 승인합니다.")
 if need_supabase():
     st.stop()
 
@@ -184,6 +184,6 @@ if st.button("신청하기", type="primary", width="stretch", disabled=bool(prob
     except Exception as e:
         show_error(e)
     else:
-        st.success(f"{'사후 ' if late else ''}신청했습니다. 관할 관리자 승인을 기다리세요. "
+        st.success(f"{'사후 ' if late else ''}신청했습니다. 담당자 승인을 기다리세요. "
                    f"(신청일 {datetime.now().strftime('%Y-%m-%d')})")
         page_link("pages/worker/requests.py", "내 신청 현황 보기", ":material/pending_actions:")

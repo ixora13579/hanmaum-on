@@ -425,7 +425,7 @@ def next_request_status(current: str, new: str, *, is_owner: bool, is_approver: 
     if actor == "owner" and not is_owner:
         raise InvalidTransition(f"본인만 할 수 있습니다 ({current} → {new})")
     if actor == "approver" and (is_owner or not is_approver):
-        raise InvalidTransition(f"관할 관리자만 할 수 있습니다 ({current} → {new})")
+        raise InvalidTransition(f"담당자만 할 수 있습니다 ({current} → {new})")
     if needs_reason and not (reason or "").strip():
         raise InvalidInput(f"사유를 입력하세요 ({current} → {new})")
     return new

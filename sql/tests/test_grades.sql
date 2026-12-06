@@ -123,14 +123,15 @@ select pg_temp.expect((select step = 4 and step_since = app.today_kst() and grad
                        from public.employees where id = pg_temp.id('w6')), '3-4 정기승급: 단계·단계 적용일 바뀜');
 select pg_temp.expect((select count(*) = 1 and bool_and(change_type = '정기승급' and from_step = 3 and to_step = 4
                                                         and processed_by = app.app_user_id())
-                       from public.employee_grade_history where employee_id = pg_temp.id('w6')),
+                       from public.employee_grade_history where employee_id = pg_temp.id('w6') and processed_at = now()),
                       '3-5 정기승급: 이력 1건 (이전·이후 단계, 처리자)');
 
 -- 승급보류: 단계·적용일 그대로, 이력만
 select public.change_employee_grade(pg_temp.id('w6'), '승급보류', null, null, app.today_kst(), '휴직');
 select pg_temp.expect((select step = 4 and step_since = app.today_kst() from public.employees where id = pg_temp.id('w6')),
                       '3-6 승급보류: 단계·적용일 그대로');
-select pg_temp.expect((select count(*) from public.employee_grade_history where employee_id = pg_temp.id('w6')) = 2,
+select pg_temp.expect((select count(*) from public.employee_grade_history where employee_id = pg_temp.id('w6')
+                       and processed_at = now()) = 2,
                       '3-7 승급보류: 이력만 1건 추가');
 
 -- 승진: 대리 1단계, 두 적용일 = 적용일
@@ -165,7 +166,8 @@ select public.change_employee_grade(pg_temp.id('w5'), '최초등록', '사원', 
                                     (select hire_date from public.employees where id = pg_temp.id('w5')));
 select pg_temp.expect((select grade_since = hire_date and step_since = hire_date + 365 and step = 2
                        from public.employees where id = pg_temp.id('w5')), '3-15 최초등록: 두 적용일 채움');
-select pg_temp.expect((select change_type from public.employee_grade_history where employee_id = pg_temp.id('w5')) = '최초등록',
+select pg_temp.expect((select change_type from public.employee_grade_history where employee_id = pg_temp.id('w5')
+                       and processed_at = now()) = '최초등록',
                       '3-16 최초등록 이력');
 
 -- 범위 밖 (demo-worker8, HQ.B.B2)
@@ -184,17 +186,20 @@ select pg_temp.expect_blocked(format('delete from public.employee_grade_history 
 -- 4. 조회 범위
 -- ===========================================================================
 select pg_temp.act_as('demo-worker6');
-select pg_temp.expect((select count(*) from public.employee_grade_history) = 3
+select pg_temp.expect((select count(*) from public.employee_grade_history where processed_at = now()) = 3
                       and not exists (select 1 from public.employee_grade_history where employee_id <> pg_temp.id('w6')),
                       '4-1 근로자: 본인 이력만 3건');
 select pg_temp.act_as('demo-worker5');
-select pg_temp.expect((select count(*) from public.employee_grade_history) = 1, '4-2 다른 근로자: 본인 이력 1건만');
+select pg_temp.expect((select count(*) from public.employee_grade_history where processed_at = now()) = 1
+                      and not exists (select 1 from public.employee_grade_history where employee_id <> pg_temp.id('w5')),
+                      '4-2 다른 근로자: 본인 이력만 (이번 시험 1건)');
 select pg_temp.act_as('demo-hq');
 select pg_temp.expect(not exists (select 1 from public.employee_grade_history where employee_id = pg_temp.id('w6')),
                       '4-3 관리 범위 밖 관리자(demo-hq, 본부 self): 이력 안 보임');
 select pg_temp.act_as('demo-admin');
 select pg_temp.expect((select count(*) from public.employee_grade_history
-                       where employee_id in (pg_temp.id('w5'), pg_temp.id('w6'))) = 4, '4-4 시스템 관리자: 조회 가능');
+                       where employee_id in (pg_temp.id('w5'), pg_temp.id('w6')) and processed_at = now()) = 4,
+                      '4-4 시스템 관리자: 조회 가능');
 select pg_temp.act_as('demo-org2');
 select pg_temp.expect_blocked($q$update public.job_grades set max_step = 12 where name = '사원'$q$,
                               '4-5 기관 관리자: 기준표 수정 불가');

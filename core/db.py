@@ -616,18 +616,50 @@ _POST_COLS = "id, community_id, author_id, title, body, link_url, pinned, hidden
 
 
 def communities() -> list[dict]:
-    """볼 수 있는 공개 커뮤니티 (비공개 커뮤니티는 선택 기능이라 화면에서 다루지 않는다)."""
+    """볼 수 있는 커뮤니티 (RLS): 공개는 공개 범위 안, 비공개는 공개 범위 안 직원에게 목록만(글은 승인 회원만)."""
     return _run(_client().table("communities")
-                .select("id, name, description, scope_org_id, owner_id, created_at")
-                .eq("is_private", False).order("name")) or []
+                .select("id, name, description, is_private, scope_org_id, owner_id, created_at")
+                .order("name")) or []
 
 
-def create_community(name: str, description: str | None, scope_org_id: int | None) -> dict:
+def create_community(name: str, description: str | None, scope_org_id: int | None, is_private: bool = False) -> dict:
     """개설 (직원만, 개설자 = 운영자. 운영자 회원 등록은 DB 트리거)."""
     data = _run(_client().table("communities").insert({
         "name": name.strip(), "description": (description or "").strip() or None,
-        "is_private": False, "scope_org_id": scope_org_id}))
+        "is_private": bool(is_private), "scope_org_id": scope_org_id}))
     return (data or [{}])[0]
+
+
+def update_community(community_id: int, values: dict) -> None:
+    """운영자: 이름·설명·공개 여부 수정 (RLS: 운영자만)."""
+    data = _run(_client().table("communities").update(values).eq("id", community_id))
+    if not data:
+        raise DataError("수정할 수 없습니다. 운영자만 수정할 수 있습니다.")
+
+
+def delete_community(community_id: int) -> None:
+    """운영자 또는 시스템 관리자: 커뮤니티 삭제 (글·회원도 함께 삭제). 로그기록은 DB 트리거."""
+    data = _run(_client().table("communities").delete().eq("id", community_id))
+    if not data:
+        raise DataError("삭제할 수 없습니다. 운영자만 삭제할 수 있습니다.")
+
+
+def community_member_list(community_id: int) -> list[dict]:
+    """운영자: 회원·가입 신청 목록 (이름은 DB 에서 가려서 옴)."""
+    return _run(_client().rpc("community_member_list", {"p_community_id": community_id})) or []
+
+
+def approve_member(community_id: int, user_id: str) -> None:
+    """운영자: 가입 승인 (로그기록은 DB 트리거, 회원이 누구인지는 남기지 않음)."""
+    data = _run(_client().table("community_members").update({"status": "승인"})
+                .eq("community_id", community_id).eq("user_id", user_id).eq("status", "신청"))
+    if not data:
+        raise DataError("승인할 수 없는 신청입니다.")
+
+
+def remove_member(community_id: int, user_id: str) -> None:
+    """운영자: 가입 거절(신청 행 삭제) 또는 회원 내보내기."""
+    _run(_client().table("community_members").delete().eq("community_id", community_id).eq("user_id", user_id))
 
 
 def my_memberships(user_id: str) -> dict[int, dict]:
@@ -636,10 +668,10 @@ def my_memberships(user_id: str) -> dict[int, dict]:
     return {r["community_id"]: r for r in rows}
 
 
-def join_community(community_id: int, user_id: str) -> None:
-    """가입 (공개 범위 안의 공개 커뮤니티는 바로 승인. 허용 여부는 RLS)."""
+def join_community(community_id: int, user_id: str, private: bool = False) -> None:
+    """가입: 공개(공개 범위 안)는 바로 승인, 비공개는 '신청'(운영자 승인 대기). 허용 여부는 RLS."""
     _run(_client().table("community_members").insert(
-        {"community_id": community_id, "user_id": user_id, "role": "회원", "status": "승인"}))
+        {"community_id": community_id, "user_id": user_id, "role": "회원", "status": "신청" if private else "승인"}))
 
 
 def leave_community(community_id: int, user_id: str) -> None:

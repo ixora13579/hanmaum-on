@@ -96,3 +96,33 @@ def sort_posts(posts: list[dict]) -> list[dict]:
     """상단 고정 먼저, 그다음 최신 글."""
     newest_first = sorted(posts, key=lambda p: p.get("created_at") or "", reverse=True)
     return sorted(newest_first, key=lambda p: not p.get("pinned"))     # 안정 정렬: 고정 글이 위로
+
+
+# ---------------------------------------------------------------------------
+# 비공개 커뮤니티 가입 절차·운영자 관리 (sql/11_community_admin.sql)
+# ---------------------------------------------------------------------------
+def membership(c: dict, members: dict, my_uid: str | None) -> str | None:
+    """내 상태: '운영' / '가입'(승인 회원) / '신청'(승인 대기) / None."""
+    if my_uid and c.get("owner_id") == my_uid:
+        return "운영"
+    m = members.get(c["id"])
+    if not m:
+        return None
+    return "가입" if m.get("status") == "승인" else "신청"
+
+
+def can_view_posts(c: dict, state: str | None) -> bool:
+    """글을 보여 줄지: 공개는 그대로(공개 범위는 RLS), 비공개는 운영자·승인 회원만."""
+    return not c.get("is_private") or state in ("운영", "가입")
+
+
+def list_label(c: dict, state: str | None) -> str:
+    tags = (["비공개"] if c.get("is_private") else []) + ([{"운영": "운영", "가입": "가입", "신청": "가입 신청 중"}[state]]
+                                                         if state else [])
+    return c["name"] + (f" · {', '.join(tags)}" if tags else "")
+
+
+def edit_values(c: dict, name: str, description: str, is_private: bool) -> dict:
+    """운영자 수정: 바뀐 항목만 (이름·설명·공개 여부)."""
+    new = {"name": (name or "").strip(), "description": (description or "").strip() or None, "is_private": bool(is_private)}
+    return {k: v for k, v in new.items() if v != c.get(k)}

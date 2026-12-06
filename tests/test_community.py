@@ -7,6 +7,7 @@
 - 다른 직원 이름·회원 수 비노출
 """
 
+import re
 from dataclasses import asdict, replace
 from pathlib import Path
 
@@ -150,7 +151,7 @@ def test_worker_can_post_report_and_join_but_sees_no_names_or_counts(fake):
     assert "숨김" not in labels(at) and "상단 고정" not in labels(at)   # 운영자가 아니면 관리 버튼 없음
     text = body_text(at)
     assert "작성 직원" in text and "작성 나" in text
-    assert "회원" not in text.replace("회원가입", "") and "신고 2건" not in text   # 회원 수·신고 수 비노출
+    assert not re.search(r"회원\s*\d|회원 수|\d+\s*명", text) and "신고 2건" not in text   # 회원 수·신고 수 비노출
 
 
 def test_owner_can_pin_and_hide(fake):

@@ -545,7 +545,7 @@ begin
   perform public.attach_certificate_file((select id from t_ids where k = 'cert'), v_path, repeat('0', 64));
 end $$;
 update public.certificate_requests set status = '발급' where id = (select id from t_ids where k = 'cert');
-select pg_temp.expect((select issue_no like 'HM-____-%' and issued_by = app.app_user_id()
+select pg_temp.expect((select issue_no ~ '^[A-Z0-9]+-[0-9]{4}-[0-9]+$' and issued_by = app.app_user_id()
                        from public.certificate_requests where id = (select id from t_ids where k = 'cert')),
                       '9-14 발급 → 발급번호·발급자 자동 기록');
 select pg_temp.expect_blocked(

@@ -43,8 +43,9 @@ Supabase 대시보드에서 자가 가입(Allow new users to sign up)은 꺼 둡
 
 SQL Editor 실행 순서: `sql/01_tables.sql` → `02_rls.sql` → `03_functions.sql` → `04_seed.sql` →
 `05_seed_demo_workers.sql` → `06_grades.sql`(직무급·단계·이력) → `07_step_rules.sql`(승급 주기·평가 등급) →
-`08_certificate_files.sql`(증명서 PDF 버킷·정책) →
-(검증) `sql/tests/test_demo_workers.sql`, `test_grades.sql`, `test_step_rules.sql`, `test_certificate_files.sql`. 06 을 다시 실행했다면 07 도 이어서 실행합니다. 모두 여러 번 실행해도 됩니다.
+`08_certificate_files.sql`(증명서 PDF 버킷·정책) → `09_certificate_issuing.sql`(명의·발급번호·수령 방법) →
+(검증) `sql/tests/test_demo_workers.sql`, `test_grades.sql`, `test_step_rules.sql`, `test_certificate_files.sql`,
+`test_certificate_issuing.sql`. 03·08 을 다시 실행했다면 09 도 이어서 실행합니다(증명서 발급 함수를 09 가 바꿉니다). 06 을 다시 실행했다면 07 도 이어서 실행합니다. 모두 여러 번 실행해도 됩니다.
 이전 버전 DB 에서 다시 실행하면 04_seed 가 관리자 시연 계정을 근로자 명부에서 분리하고 처리 이력을 채웁니다.
 
 ## 공공 API 연동 (안전보건 화면)

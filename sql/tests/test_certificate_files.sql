@@ -130,7 +130,7 @@ select pg_temp.expect((select file_path = pg_temp.path('c1', 2) and file_sha256 
                               and file_uploaded_by = app.app_user_id()
                        from public.certificate_requests where id = pg_temp.id('c1')), '3-5 발급 전 다시 올리면 바뀜');
 update public.certificate_requests set status = '발급' where id = pg_temp.id('c1');
-select pg_temp.expect((select status = '발급' and issue_no like 'HM-%' from public.certificate_requests where id = pg_temp.id('c1')),
+select pg_temp.expect((select status = '발급' and issue_no ~ '^[A-Z0-9]+-[0-9]{4}-[0-9]+$' from public.certificate_requests where id = pg_temp.id('c1')),
                       '3-6 파일이 있으면 발급, 발급번호 부여');
 select pg_temp.put('c1', 3);
 select pg_temp.expect_blocked(format($q$select public.attach_certificate_file(%s, %L, repeat('c', 64))$q$,
@@ -141,7 +141,7 @@ select pg_temp.expect_blocked(format($q$select public.attach_certificate_file(%s
 -- 4. 재발급: 이전 파일 이력, 새 발급번호
 -- ===========================================================================
 select public.reissue_certificate(pg_temp.id('c1'), pg_temp.path('c1', 3), repeat('c', 64));
-select pg_temp.expect((select issue_no ~ '^HM-[0-9]{4}-[0-9]{6}-R1$' and file_path = pg_temp.path('c1', 3)
+select pg_temp.expect((select issue_no ~ '^[A-Z0-9]+-[0-9]{4}-[0-9]+-R1$' and file_path = pg_temp.path('c1', 3)
                        from public.certificate_requests where id = pg_temp.id('c1')), '4-1 재발급: 새 파일·새 발급번호(-R1)');
 select pg_temp.expect((select count(*) = 1 and bool_and(file_path = pg_temp.path('c1', 2) and issue_no !~ '-R')
                        from public.certificate_file_history where request_id = pg_temp.id('c1')),

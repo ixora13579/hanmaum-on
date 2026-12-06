@@ -527,6 +527,23 @@ select pg_temp.expect_blocked(
 select pg_temp.expect_blocked(
   format('update public.certificate_requests set status = ''반려'' where id = %s', (select id from t_ids where k = 'cert')),
   '9-13 반려 사유 없으면 차단');
+-- 08_certificate_files 적용 DB: 발급은 직인 스캔 PDF 를 연결해야 된다 (파일 없이 발급 차단 확인 후 연결)
+do $$
+declare v_path text := (select id from t_ids where k = 'cert')::text || '/00000000-0000-4000-8000-000000000001.pdf';
+begin
+  if to_regprocedure('public.attach_certificate_file(bigint,text,text)') is null then
+    return;                                            -- 08 이전 DB: 파일 없이 발급 (예전 흐름)
+  end if;
+  begin
+    update public.certificate_requests set status = '발급' where id = (select id from t_ids where k = 'cert');
+    raise exception 'FAIL: 9-13b 파일 없이 발급되면 안 됨';
+  exception when others then
+    if sqlerrm like 'FAIL:%' then raise; end if;
+    raise notice 'PASS: 9-13b 파일 없이 발급 차단';
+  end;
+  insert into storage.objects (bucket_id, name, owner_id) values ('certificates', v_path, auth.uid()::text);
+  perform public.attach_certificate_file((select id from t_ids where k = 'cert'), v_path, repeat('0', 64));
+end $$;
 update public.certificate_requests set status = '발급' where id = (select id from t_ids where k = 'cert');
 select pg_temp.expect((select issue_no like 'HM-____-%' and issued_by = app.app_user_id()
                        from public.certificate_requests where id = (select id from t_ids where k = 'cert')),

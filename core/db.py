@@ -275,7 +275,8 @@ def pending_counts() -> dict[str, int]:
 
 # --- 증명서 발급 신청 (재직·경력증명서, 설계서 5.2.8) ------------------------------
 _CERT_COLS = ("id, employee_id, cert_type, purpose, submit_to, copies, status, decision_reason, issue_no, "
-              "issued_at, created_at, file_path, file_uploaded_at, file_sha256")
+              "issued_at, created_at, file_path, file_uploaded_at, file_sha256, receive_method, signer_name, "
+              "issue_org_id, received_at, first_downloaded_at")
 _CERT_WITH_EMP = _CERT_COLS + (", employees!inner(employee_no, name, job_type, hire_date, retire_date, status, "
                                "organizations!inner(name, path))")
 
@@ -285,10 +286,12 @@ def certificates_of(employee_id: int) -> list[dict]:
                 .eq("employee_id", employee_id).order("created_at", desc=True)) or []
 
 
-def create_certificate(employee_id: int, cert_type: str, purpose: str, submit_to: str | None, copies: int) -> None:
+def create_certificate(employee_id: int, cert_type: str, purpose: str, submit_to: str | None, copies: int,
+                       receive_method: str = "PDF 내려받기") -> None:
     _run(_client().table("certificate_requests").insert({
         "employee_id": employee_id, "cert_type": cert_type, "purpose": purpose.strip(),
-        "submit_to": (submit_to or "").strip() or None, "copies": int(copies), "status": "신청"}))
+        "submit_to": (submit_to or "").strip() or None, "copies": int(copies), "status": "신청",
+        "receive_method": receive_method}))
 
 
 def _set_cert(cert_id: int, values: dict) -> None:
@@ -356,6 +359,19 @@ def certificate_signed_url(cert_id: int, path: str) -> str:
         raise DataError("내려받을 수 없습니다. 권한이 없거나 파일이 없습니다.")
     write_audit("증명서 내려받기", "certificate_requests", str(cert_id), {})
     return url
+
+
+def mark_certificate_received(cert_id: int) -> None:
+    """방문 수령 완료 (담당자, 한 번만). 로그기록은 DB 함수가 남긴다."""
+    _run(_client().rpc("mark_certificate_received", {"p_request_id": cert_id}))
+
+
+def mark_certificate_downloaded(cert_id: int) -> None:
+    """본인 첫 PDF 내려받기 기록 (홈 알림용). 실패해도 내려받기는 막지 않는다."""
+    try:
+        _client().rpc("mark_certificate_downloaded", {"p_request_id": cert_id}).execute()
+    except Exception as e:
+        log_error(e, "mark_certificate_downloaded")
 
 
 def certificate_file_history(cert_ids: list[int]) -> list[dict]:
@@ -511,7 +527,7 @@ def scope_leave_transactions(year: int) -> list[dict]:
 # --- 기관 (로그인 사용자 누구나 조회 가능한 공개 정보) ---------------------------
 def organizations() -> list[dict]:
     return _run(_client().table("organizations")
-                .select("id, name, path, level, has_safety_committee").eq("is_active", True)
+                .select("id, name, path, level, has_safety_committee, code, signer_name").eq("is_active", True)
                 .order("path")) or []
 
 

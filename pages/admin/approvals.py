@@ -9,6 +9,10 @@
   → 발급(PDF 가 있어야 됨, 발급번호 자동) / 반려(사유 필수)
 - 발급된 증명서: PDF 확인(60초 주소), 재발급(새 PDF·새 발급번호, 이전 파일은 이력), 발급 후 90일 경과 표시
 - 파일 검사: .pdf, 첫 바이트 %PDF, 5MB 이하. 원래 파일 이름은 저장하지 않는다. 파일 내용은 캐시하지 않는다.
+- 수령 방법(09): 'PDF 내려받기'는 PDF 가 있어야 발급, '방문 수령(원본)'은 PDF 없이 발급하고 [수령 완료](한 번만)
+- 발급기관·명의·발급번호({기관 코드}-{연도}-{4자리})는 발급할 때 DB 가 정한다. 초안 명의도 같은 규칙
+  (발급할 관리자 기관의 1차 소속기관 명의, 본부면 본부 명의)
+- 발급대장: 관리 범위에서 발급한 건, 발급기관·발급번호 순, 연도 거르기, CSV(로그기록)
 처리자·처리일시·사유는 DB 가 자동 기록한다. 관리자가 근로자 신청을 대신 등록하는 기능은 없다.
 """
 
@@ -16,6 +20,7 @@ from collections import defaultdict
 from datetime import date
 from decimal import Decimal
 
+import pandas as pd
 import streamlit as st
 
 from core import certificates, db, service
@@ -31,6 +36,7 @@ try:
     certs = db.scope_certificates(("신청",))
     issued = db.scope_certificates(("발급",))
     file_history = db.certificate_file_history([c["id"] for c in issued])
+    org_rows = db.organizations()
     types = {t["code"]: t for t in db.request_types()}
     years = sorted({int(r["start_date"][:4]) for r in rows} | {date.today().year})
     balance: dict[tuple[int, int], Decimal] = defaultdict(lambda: Decimal(0))
@@ -142,7 +148,27 @@ def _signed_link(cert_id: int, path: str, key: str) -> None:
             st.link_button("PDF 열기 · 60초 안에 여세요", url)
 
 
+orgs_by_path = {o["path"]: o for o in org_rows}
+orgs_by_id = {o["id"]: o for o in org_rows}
+my_signer = certificates.signer_for(orgs_by_path, user.org_path)
+
+
+def _mark_received(cert_id: int) -> None:
+    try:
+        db.mark_certificate_received(cert_id)
+    except Exception as e:
+        show_error(e)
+    else:
+        st.toast("수령 완료로 기록했습니다.")
+        st.rerun()
+
+
 with tab_cert:
+    sub_issue, sub_ledger = st.tabs(["발급 처리", f"발급대장 ({len(issued)})"])
+
+with sub_issue:
+    st.caption(f"발급기관: {user.org_name} · 명의: {my_signer or '등록되지 않음 (시스템 관리자에게 문의)'} "
+               "— [발급]을 누르는 관리자의 소속 기관 기준으로 DB 가 기록합니다.")
     st.warning("실제 직인 스캔본을 시연 환경에 올리지 마세요. 시연에는 data/samples/ 의 가상 증명서 PDF 를 쓰세요.")
     st.caption("파일 끌어놓기 칸의 영어 안내(Drag and drop / Browse files)는 Streamlit 기본 문구입니다. "
                "PDF(.pdf), 5MB 이하만 올릴 수 있습니다.")
@@ -153,12 +179,14 @@ with tab_cert:
         emp = c["employees"]
         with st.container(border=True):
             st.markdown(f"**{emp['name']}** ({emp['employee_no']}) · {emp['organizations']['name']} · {emp['job_type']}  \n"
-                        f"**{c['cert_type']}** · {c['copies']}부 · 용도 {c['purpose']}"
+                        f"**{c['cert_type']}** · {c['copies']}부 · 용도 {c['purpose']} · "
+                        f"수령 **{c.get('receive_method') or certificates.RECEIVE_PDF}**"
                         + (f" · 제출처 {c['submit_to']}" if c.get("submit_to") else ""))
             st.caption(f"신청일 {c['created_at'][:10]} · 입사일 {emp['hire_date']} · 재직 상태 {emp['status']} · "
                        f"{certificates.file_caption(c)}")
             st.download_button(
-                "① 초안 내려받기 (인쇄·직인용 HTML)", certificates.render(c, draft=True).encode("utf-8"),
+                "① 초안 내려받기 (인쇄·직인용 HTML)",
+                certificates.render(c, draft=True, issuer_name=user.org_name, signer=my_signer).encode("utf-8"),
                 file_name=f"초안_{c['cert_type']}_{c['id']}.html", mime="text/html", key=f"draft_{c['id']}",
                 on_click=db.write_audit, args=("증명서 초안 내려받기", "certificate_requests", str(c["id"]), {}))
             data, problems = _pdf_input(f"cert_file_{c['id']}",
@@ -173,8 +201,12 @@ with tab_cert:
             reason = st.text_input("반려 사유 (반려 시 필수)", key=f"cert_reason_{c['id']}", max_chars=200,
                                    placeholder="반려할 때만 입력")
             b1, b2, _ = st.columns([1, 1, 3])
-            if b1.button("③ 발급", key=f"cert_ok_{c['id']}", type="primary", disabled=not c.get("file_path"),
-                         help=None if c.get("file_path") else "직인을 찍은 PDF 를 먼저 올리세요."):
+            visit = c.get("receive_method") == certificates.RECEIVE_VISIT
+            need_pdf = not visit and not c.get("file_path")
+            if visit and not c.get("file_path"):
+                st.caption("방문 수령(원본) 신청은 PDF 없이 발급할 수 있습니다. 발급 뒤 원본을 건네면 [수령 완료]를 누르세요.")
+            if b1.button("③ 발급", key=f"cert_ok_{c['id']}", type="primary", disabled=need_pdf,
+                         help="직인을 찍은 PDF 를 먼저 올리세요." if need_pdf else None):
                 _do(db.decide_certificate, c["id"], "발급", None, "발급했습니다. 근로자가 PDF 를 내려받을 수 있습니다.")
             if b2.button("반려", key=f"cert_no_{c['id']}", disabled=not reason.strip()):
                 _do(db.decide_certificate, c["id"], "반려", reason, "반려했습니다.")
@@ -190,16 +222,42 @@ with tab_cert:
     for c in issued:
         emp = c["employees"]
         old = certificates.retention_passed(c.get("issued_at"))
-        title = (f"{c['issue_no']} · {c['cert_type']} · {emp['employee_no']} · 발급 {str(c.get('issued_at') or '')[:10]}"
-                 + (" · 보관 기간 경과" if old else "") + ("" if c.get("file_path") else " · 파일 없음(예전 방식)"))
+        visit = c.get("receive_method") == certificates.RECEIVE_VISIT
+        title = (f"{certificates.issue_no_text(c['issue_no'])} · {c['cert_type']} · {emp['employee_no']} · "
+                 f"발급 {str(c.get('issued_at') or '')[:10]} · {certificates.receive_status(c)}"
+                 + (" · 보관 기간 경과" if old else ""))
         with st.expander(title):
             if old:
                 st.warning(f"발급 후 {certificates.RETENTION_DAYS}일이 지났습니다. 보관 기간 경과 파일입니다(표시만).")
-            st.caption(certificates.file_caption(c))
+            org = orgs_by_id.get(c.get("issue_org_id")) or {}
+            st.caption(f"발급기관 {org.get('name') or '-'} · 명의 {c.get('signer_name') or '-'} · "
+                       f"수령 방법 {c.get('receive_method') or certificates.RECEIVE_PDF} · {certificates.file_caption(c)}")
+            if visit and not c.get("received_at"):
+                if st.button("수령 완료", key=f"recv_{c['id']}", type="primary",
+                             help="원본을 건넨 뒤 누르세요. 한 번만 기록되며 되돌릴 수 없습니다."):
+                    _mark_received(c["id"])
             if c.get("file_path"):
                 _signed_link(c["id"], c["file_path"], f"iss_view_{c['id']}")
             for h in by_req.get(c["id"], []):
                 st.caption(f"이전 파일 · 발급번호 {h['issue_no']} · 교체 {str(h['replaced_at'])[:16].replace('T', ' ')}")
-            data, _ = _pdf_input(f"reissue_file_{c['id']}", "재발급 PDF 올리기")
+            data, _ = _pdf_input(f"reissue_file_{c['id']}",
+                                 "재발급 PDF 올리기" + (" (방문 수령 건에 PDF 붙이기)" if visit and not c.get("file_path") else ""))
             if st.button("재발급", key=f"reissue_{c['id']}", disabled=data is None):
                 _upload(c["id"], data, reissue=True)
+
+with sub_ledger:
+    st.caption("관리 범위에서 발급한 증명서를 발급기관·발급번호 순으로 보여 줍니다. 이름은 일부를 가립니다. "
+               "'(구 번호 체계)'는 발급번호 규칙이 바뀌기 전에 발급된 건입니다.")
+    years = sorted({int(str(c["issued_at"])[:4]) for c in issued if c.get("issued_at")} | {date.today().year},
+                   reverse=True)
+    year = st.selectbox("발급 연도", years, format_func=lambda y: f"{y}년", key="ledger_year")
+    ledger = certificates.ledger_rows(issued, orgs_by_id, year)
+    if not ledger:
+        st.info(f"{year}년에 발급한 증명서가 없습니다.")
+    else:
+        table = pd.DataFrame(ledger)
+        st.dataframe(table, hide_index=True, width="stretch")
+        st.download_button(
+            "CSV 내려받기", table.to_csv(index=False).encode("utf-8-sig"), file_name=f"certificate_ledger_{year}.csv",
+            mime="text/csv", key="ledger_csv", on_click=db.write_audit,
+            args=("CSV 내려받기", "certificate_requests", None, {"year": year, "rows": int(len(table)), "screen": "발급대장"}))

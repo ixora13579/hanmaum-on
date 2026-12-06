@@ -15,7 +15,11 @@ import core
 from core import auth, db
 from core.ui import apply_theme, hero
 
-core.reload_if_changed()        # push 뒤 옛 core 모듈이 남아 새 페이지와 어긋나는 것을 막는다 (core/__init__.py)
+# push 뒤 옛 core 모듈이 남아 새 페이지와 어긋나는 것을 막는다 (core/__init__.py).
+# core/__init__.py 자체가 옛것이라 함수가 없어도 앱이 멈추지 않게 getattr 로 부른다.
+_reload = getattr(core, "reload_if_changed", None)
+if callable(_reload):
+    _reload()
 
 st.set_page_config(page_title="한마음ON", page_icon=":material/handshake:", layout="wide")
 apply_theme()

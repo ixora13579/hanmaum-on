@@ -156,7 +156,7 @@ def test_reload_order_covers_every_core_module():
 
 def test_app_calls_reload_before_pages_run():
     src = (Path(__file__).resolve().parent.parent / "app.py").read_text(encoding="utf-8")
-    assert src.index("core.reload_if_changed()") < src.index("st.set_page_config")
+    assert src.index("getattr(core, \"reload_if_changed\", None)") < src.index("_reload()") < src.index("st.set_page_config")
 
 
 def test_codeless_error_shows_only_its_kind_and_logs_safely(caplog):

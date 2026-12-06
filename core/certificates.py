@@ -8,11 +8,18 @@
   {신청 번호}/{무작위 uuid}.pdf 이고 원래 파일 이름은 저장하지 않는다.
 - 주민등록번호·주소 등은 수집하지 않으므로 적지 않는다 (설계서 2장).
 - 시제품의 모든 증명서는 가상 데이터이며 '시연용 · 효력 없음' 표시를 넣는다.
+
+명의·발급기관·발급번호·수령 방법 (09_certificate_issuing.sql)
+- 명의(기관장명)는 본부와 1차 소속기관만 가진다. 2차·3차는 위 1차 기관 명의, 본부 직속은 본부 명의.
+  발급 때 DB 가 발급기관(발급한 관리자의 소속 기관)·명의·번호({기관 코드}-{연도}-{4자리})를 기록한다.
+- 수령 방법: 'PDF 내려받기'(PDF 가 있어야 발급) / '방문 수령(원본)'(PDF 없이 발급, 담당자가 수령 완료 처리).
+- 예전 'HM-연도-…' 번호는 그대로 두고 "(구 번호 체계)"로 표시한다.
 """
 
 from __future__ import annotations
 
 import hashlib
+import re
 import uuid
 from datetime import date, datetime, timedelta, timezone
 from html import escape
@@ -22,6 +29,9 @@ from core import rules
 MAX_PDF_BYTES = 5 * 1024 * 1024
 RETENTION_DAYS = 90
 BUCKET = "certificates"
+RECEIVE_PDF = "PDF 내려받기"
+RECEIVE_VISIT = "방문 수령(원본)"
+RECEIVE_METHODS = (RECEIVE_PDF, RECEIVE_VISIT)
 
 
 def service_length(start: date, end: date) -> str:
@@ -30,12 +40,15 @@ def service_length(start: date, end: date) -> str:
     return (f"{years}년 " if years else "") + f"{rest}개월"
 
 
-def render(cert: dict, today: date | None = None, draft: bool = False) -> str:
+def render(cert: dict, today: date | None = None, draft: bool = False, issuer_name: str | None = None,
+           signer: str | None = None) -> str:
     """증명서 신청 행(employees·organizations 포함) → 인쇄용 HTML.
 
     draft=True: 발급 전 초안 (담당자가 인쇄해 직인을 찍는 용도). '신청' 상태만, 발급번호는 비워 둔다.
     draft=False: 발급된 건 (참고용). 직원에게는 HTML 이 아니라 올라온 PDF 만 내려준다.
+    issuer_name·signer: 발급기관 이름과 명의. 초안은 발급할 관리자의 기관 기준(signer_for), 발급된 건은 기록된 값.
     """
+    signer = signer or cert.get("signer_name")
     if draft:
         if cert.get("status") != "신청":
             raise ValueError("초안은 발급 전(신청 상태) 증명서만 만들 수 있습니다")
@@ -89,7 +102,8 @@ th {{ width: 28%; background: #F4F6F9; }}
 <table>{body}</table>
 <p class="statement">{escape(statement)}</p>
 <p style="text-align:center">{escape(issued)}</p>
-<p class="issuer">{escape(emp['organizations']['name'])}장 (가상){'<span class="seal">직인</span>' if draft else ''}</p>
+{f'<p style="text-align:center">발급기관: {escape(issuer_name)}</p>' if issuer_name else ''}
+<p class="issuer">{escape(signer) if signer else escape(emp['organizations']['name']) + '장 (가상)'}{'<span class="seal">직인</span>' if draft else ''}</p>
 <p class="note">주민등록번호 등 민감한 개인정보는 기재하지 않습니다. 발급번호로 발급 기록을 확인할 수 있습니다.
 요청 매수: {int(cert.get('copies') or 1)}부 (인쇄 시 매수를 지정하세요)</p>
 <p class="noprint note">{'인쇄(Ctrl+P)해 직인을 찍은 뒤 스캔한 PDF 를 [승인 대기 &gt; 증명서]에서 올리면 발급됩니다.'
@@ -159,3 +173,79 @@ def store_pdf(cert_id: int, data: bytes, reissue: bool = False) -> str | None:
         return db.reissue_certificate(cert_id, path, sha256_hex(data))
     db.attach_certificate_file(cert_id, path, sha256_hex(data))
     return None
+
+
+# ---------------------------------------------------------------------------
+# 명의·발급기관·발급번호·수령 (09)
+# ---------------------------------------------------------------------------
+def signer_path(path: str | None) -> str | None:
+    """명의를 가진 기관 경로: 본부면 본부, 그 밖은 1차 소속기관 (sql app.signer_path 와 같다)."""
+    if not path:
+        return None
+    return "HQ" if path == "HQ" else "HQ." + path.split(".")[1]
+
+
+def signer_for(orgs: dict[str, dict], path: str | None) -> str | None:
+    """기관 경로 → 증명서 명의. orgs = {경로: 기관 행(signer_name 포함)}."""
+    return (orgs.get(signer_path(path) or "") or {}).get("signer_name")
+
+
+def is_legacy_no(issue_no: str | None) -> bool:
+    return bool(issue_no) and str(issue_no).startswith("HM-")
+
+
+def issue_no_text(issue_no: str | None) -> str:
+    if not issue_no:
+        return ""
+    return f"{issue_no} (구 번호 체계)" if is_legacy_no(issue_no) else issue_no
+
+
+def is_reissued(issue_no: str | None) -> bool:
+    """재발급 번호인지 (원래 번호 뒤 -R1, -R2 …)."""
+    return bool(issue_no) and re.search(r"-R[0-9]+$", str(issue_no)) is not None
+
+
+def receive_status(cert: dict) -> str:
+    """직원·관리자 화면의 발급 후 상태."""
+    if cert.get("status") != "발급":
+        return ""
+    if cert.get("receive_method") == RECEIVE_VISIT:
+        return "수령 완료" if cert.get("received_at") else "발급 완료 · 방문 수령 대기"
+    if not cert.get("file_path"):
+        return "예전 방식 발급 (PDF 없음)"
+    return "내려받음" if cert.get("first_downloaded_at") else "발급 완료 · 내려받기 전"
+
+
+def unseen_count(certs) -> int:
+    """홈 알림: 발급됐지만 아직 내려받지 않았거나(PDF) 방문 수령 대기인 건."""
+    return sum(1 for c in certs if receive_status(c) in ("발급 완료 · 내려받기 전", "발급 완료 · 방문 수령 대기"))
+
+
+def ledger_rows(certs, orgs_by_id: dict[int, dict], year: int | None = None) -> list[dict]:
+    """발급대장 (발급기관 코드·발급번호 순, 이름 가림)."""
+    from core.ui import mask_name
+
+    rows = []
+    for c in certs:
+        if c.get("status") != "발급":
+            continue
+        issued = str(c.get("issued_at") or "")[:10]
+        if year and not issued.startswith(str(year)):
+            continue
+        org = orgs_by_id.get(c.get("issue_org_id")) or {}
+        emp = c["employees"]
+        rows.append({
+            "_sort": (org.get("code") or "~", str(c.get("issue_no") or "")),
+            "발급번호": issue_no_text(c.get("issue_no")),
+            "발급기관": org.get("name") or "-",
+            "명의": c.get("signer_name") or "-",
+            "종류": c["cert_type"],
+            "사번": emp["employee_no"],
+            "이름": mask_name(emp["name"]),
+            "발급일": issued,
+            "수령 방법": c.get("receive_method") or RECEIVE_PDF,
+            "수령 여부": receive_status(c),
+            "재발급": "예" if is_reissued(c.get("issue_no")) else "",
+        })
+    rows.sort(key=lambda r: r.pop("_sort"))
+    return rows

@@ -5,6 +5,8 @@
 - 관리자: 초안 내려받기, PDF 없으면 발급 버튼 꺼짐, 발급, 재발급·보관 기간 경과 표시, 시연 안내
 - 직원: HTML 다운로드 없음, 올라온 PDF 를 60초 signed URL 로만, 예전 방식 발급 건 안내
 - 시연용 가상 PDF 파일
+- 09: 명의(1차 기관·본부)·발급기관·번호 표시, 구 번호 체계, 수령 방법(방문 수령은 PDF 없이 발급·수령 완료),
+  발급대장(연도·정렬·이름 가림·CSV 로그), 직원 홈 알림, 첫 내려받기 기록
 """
 
 import re
@@ -24,12 +26,20 @@ EMP = {"employee_no": "demo-worker6", "name": "시연근로자06", "job_type": "
 PDF = b"%PDF-1.4\n%test\n" + b"0" * 100
 
 
-def cert(i, status="신청", file_path=None, issue_no=None, issued_at=None):
+def cert(i, status="신청", file_path=None, issue_no=None, issued_at=None, method="PDF 내려받기", org=None,
+         signer=None, received=None, downloaded=None):
     return {"id": i, "employee_id": 6, "cert_type": "재직증명서", "purpose": "금융기관 제출", "submit_to": None,
             "copies": 1, "status": status, "decision_reason": None, "issue_no": issue_no, "issued_at": issued_at,
             "created_at": "2026-12-01T01:00:00+00:00", "file_path": file_path,
             "file_uploaded_at": "2026-12-02T01:00:00+00:00" if file_path else None,
-            "file_sha256": "ab" * 32 if file_path else None, "employees": EMP}
+            "file_sha256": "ab" * 32 if file_path else None, "employees": EMP, "receive_method": method,
+            "issue_org_id": org, "signer_name": signer, "received_at": received, "first_downloaded_at": downloaded}
+
+
+ORGS = [{"id": 1, "name": "본부", "path": "HQ", "level": 0, "code": "HQ", "signer_name": "본부장(가상)"},
+        {"id": 3, "name": "B기관", "path": "HQ.B", "level": 1, "code": "B", "signer_name": "B기관장(가상)"},
+        {"id": 12, "name": "B-1기관", "path": "HQ.B.B1", "level": 2, "code": "B1", "signer_name": None},
+        {"id": 30, "name": "B-1 가상사무소", "path": "HQ.B.B1.O1", "level": 3, "code": "B1O1", "signer_name": None}]
 
 
 # ---------------------------------------------------------------------------
@@ -118,6 +128,9 @@ def fake(monkeypatch):
         cert(3, "발급", "3/00000000-0000-4000-8000-000000000001.pdf", "HM-2026-000003", "2026-08-01T01:00:00+00:00"),
         cert(4, "발급", None, "HM-2026-S00001", "2026-11-20T01:00:00+00:00"), cert(1)])
     monkeypatch.setattr(db, "requests_of", lambda *a, **k: [])
+    monkeypatch.setattr(db, "organizations", lambda: ORGS)
+    monkeypatch.setattr(db, "mark_certificate_received", lambda i: calls.decide.append((i, "수령 완료")))
+    monkeypatch.setattr(db, "mark_certificate_downloaded", lambda i: calls.audits.append(("첫 내려받기", i)))
     monkeypatch.setattr(db, "request_history", lambda ids: [])
     return calls
 
@@ -138,7 +151,7 @@ def test_admin_flow_draft_upload_issue(fake):
     assert not at.exception, [e.value for e in at.exception]
     issue = [b for b in at.button if b.label == "③ 발급"]
     assert [b.disabled for b in issue] == [True, False]                          # 1: 파일 없음, 2: 파일 있음
-    assert len(at.get("download_button")) == 2                                   # 초안 내려받기 (발급 대기 2건)
+    assert [b.label for b in at.get("download_button")].count("① 초안 내려받기 (인쇄·직인용 HTML)") == 2   # 발급 대기 2건
     assert any("실제 직인 스캔본을 시연 환경에 올리지 마세요" in w.value for w in at.warning)
     issue[1].click().run()
     assert fake.decide == [(2, "발급")]
@@ -148,7 +161,8 @@ def test_admin_issued_list_shows_retention_reissue_and_history(fake):
     at = run("pages/admin/approvals.py", ORG2)
     titles = [e.label for e in at.expander]
     assert any("HM-2026-000003" in t and "보관 기간 경과" in t for t in titles)     # 2026-08-01 발급 → 90일 지남
-    assert any("HM-2026-S00001" in t and "파일 없음(예전 방식)" in t and "보관 기간 경과" not in t for t in titles)
+    assert any("HM-2026-S00001 (구 번호 체계)" in t and "예전 방식 발급 (PDF 없음)" in t and "보관 기간 경과" not in t
+               for t in titles)
     assert [b.label for b in at.button].count("재발급") == 2
     assert any("이전 파일 · 발급번호 HM-2026-000003" in c.value for c in at.caption)
     view = [b for b in at.button if b.label == "PDF 확인 (60초 주소 만들기)"]
@@ -163,6 +177,7 @@ def test_worker_downloads_only_uploaded_pdf_by_signed_url(fake):
     assert any("예전 방식으로 발급되어 내려받을 PDF 가 없습니다" in i.value for i in at.info)
     [b for b in at.button if b.label == "증명서 PDF 내려받기"][0].click().run()
     assert fake.signed == [(3, "3/00000000-0000-4000-8000-000000000001.pdf")]
+    assert ("첫 내려받기", 3) in fake.audits                                        # 홈 알림용 첫 내려받기 기록
     assert any("60초" in c.value for c in at.caption)
 
 
@@ -196,3 +211,95 @@ def test_sample_pdf_is_valid_and_virtual():
     assert cf.pdf_problems(pdf.name, data) == []
     script = (ROOT / "scripts" / "make_sample_certificate_pdf.py").read_text(encoding="utf-8")
     assert "가상 직인" in script and "시연용 · 효력 없음" in script
+
+
+# ---------------------------------------------------------------------------
+# 09: 명의·발급기관·번호·수령 방법·발급대장·알림
+# ---------------------------------------------------------------------------
+def test_signer_rule_first_level_or_hq():
+    by_path = {o["path"]: o for o in ORGS}
+    assert cf.signer_path("HQ.B.B1.O1") == "HQ.B" and cf.signer_path("HQ") == "HQ" and cf.signer_path("HQ.A") == "HQ.A"
+    assert cf.signer_for(by_path, "HQ.B.B1.O1") == "B기관장(가상)" == cf.signer_for(by_path, "HQ.B.B1")
+    assert cf.signer_for(by_path, "HQ") == "본부장(가상)"
+    sql = (ROOT / "sql" / "09_certificate_issuing.sql").read_text(encoding="utf-8")
+    assert "else 'HQ.' || split_part(p_path, '.', 2) end" in sql                       # SQL 과 같은 규칙
+
+
+def test_issue_number_labels():
+    assert cf.issue_no_text("HM-2026-S00001") == "HM-2026-S00001 (구 번호 체계)"
+    assert cf.issue_no_text("B1-2026-0001") == "B1-2026-0001"
+    assert cf.is_reissued("B1-2026-0001-R2") and not cf.is_reissued("B1-2026-0001")
+
+
+def test_draft_and_issued_show_issuer_and_signer():
+    html = cf.render(cert(1), draft=True, issuer_name="B-1기관", signer="B기관장(가상)")
+    assert "발급기관: B-1기관" in html and "B기관장(가상)" in html and "B-1기관장" not in html
+    issued = cf.render(cert(5, "발급", "5/x.pdf", "B1-2026-0001", "2026-12-06T01:00:00+00:00", signer="B기관장(가상)"),
+                       issuer_name="B-1기관")
+    assert "B1-2026-0001" in issued and "B기관장(가상)" in issued
+
+
+def test_receive_status_and_home_count():
+    pdf_new = cert(1, "발급", "1/x.pdf", "B1-2026-0001", "2026-12-06T01:00:00+00:00")
+    pdf_seen = {**pdf_new, "id": 2, "first_downloaded_at": "2026-12-06T02:00:00+00:00"}
+    visit = cert(3, "발급", None, "B1-2026-0002", "2026-12-06T01:00:00+00:00", method="방문 수령(원본)")
+    visit_done = {**visit, "id": 4, "received_at": "2026-12-06T03:00:00+00:00"}
+    assert [cf.receive_status(c) for c in (pdf_new, pdf_seen, visit, visit_done)] == \
+        ["발급 완료 · 내려받기 전", "내려받음", "발급 완료 · 방문 수령 대기", "수령 완료"]
+    assert cf.unseen_count([pdf_new, pdf_seen, visit, visit_done, cert(9)]) == 2
+
+
+def test_ledger_sorted_masked_and_year_filtered():
+    by_id = {o["id"]: o for o in ORGS}
+    rows = cf.ledger_rows([
+        cert(1, "발급", "1/x.pdf", "B1-2026-0002", "2026-12-06T01:00:00+00:00", org=12, signer="B기관장(가상)"),
+        cert(2, "발급", None, "B-2026-0001", "2026-12-05T01:00:00+00:00", method="방문 수령(원본)", org=3, signer="B기관장(가상)"),
+        cert(3, "발급", "3/x.pdf", "B1-2026-0001-R1", "2026-12-04T01:00:00+00:00", org=12, signer="B기관장(가상)"),
+        cert(4, "발급", None, "HM-2026-S00001", "2026-11-20T01:00:00+00:00"),
+        cert(5, "발급", "5/x.pdf", "B1-2025-0001", "2025-12-01T01:00:00+00:00", org=12),
+        cert(6)], by_id, 2026)
+    assert [r["발급번호"] for r in rows] == ["B-2026-0001", "B1-2026-0001-R1", "B1-2026-0002", "HM-2026-S00001 (구 번호 체계)"]
+    assert list(rows[0]) == ["발급번호", "발급기관", "명의", "종류", "사번", "이름", "발급일", "수령 방법", "수령 여부", "재발급"]
+    assert rows[1]["재발급"] == "예" and rows[0]["수령 여부"] == "발급 완료 · 방문 수령 대기"
+    assert rows[0]["이름"] == "시****06" and "시연근로자06" not in str(rows)
+
+
+@pytest.fixture
+def fake09(fake, monkeypatch):
+    certs = [cert(7, method="방문 수령(원본)"),
+             cert(8, "발급", None, "B1-2026-0001", "2026-12-06T01:00:00+00:00", method="방문 수령(원본)", org=12,
+                  signer="B기관장(가상)"),
+             cert(9, "발급", "9/00000000-0000-4000-8000-000000000009.pdf", "B1-2026-0002", "2026-12-06T01:00:00+00:00",
+                  org=12, signer="B기관장(가상)")]
+    monkeypatch.setattr(db, "scope_certificates", lambda statuses=None: [c for c in certs if not statuses or c["status"] in statuses])
+    monkeypatch.setattr(db, "certificates_of", lambda eid: certs)
+    return fake
+
+
+def test_visit_request_can_issue_without_pdf_and_mark_received(fake09):
+    at = run("pages/admin/approvals.py", ORG2)
+    assert not at.exception, [e.value for e in at.exception]
+    issue = [b for b in at.button if b.label == "③ 발급"]
+    assert [b.disabled for b in issue] == [False]                                 # 방문 수령은 PDF 없이 발급 가능
+    assert any("발급기관: B-1기관" in c.value and "명의: B기관장(가상)" in c.value for c in at.caption)
+    received = [b for b in at.button if b.label == "수령 완료"]
+    assert len(received) == 1                                                      # 방문 수령·미수령 건만
+    received[0].click().run()
+    assert (8, "수령 완료") in fake09.decide
+
+
+def test_ledger_tab_and_csv_logged(fake09):
+    at = run("pages/admin/approvals.py", ORG2)
+    tables = [d.value for d in at.dataframe if "발급번호" in d.value.columns]
+    assert tables and list(tables[0]["발급번호"]) == ["B1-2026-0001", "B1-2026-0002"]
+    assert list(tables[0]["명의"]) == ["B기관장(가상)"] * 2 and "시연근로자06" not in tables[0].to_string()
+    csv = [b for b in at.get("download_button") if b.label == "CSV 내려받기"]
+    assert csv                                                                     # on_click 으로 CSV 로그기록
+
+
+def test_worker_sees_visit_status_and_home_card(fake09):
+    at = run("pages/worker/requests.py", WORKER)
+    assert any("발급 완료 · 방문 수령 대기" in i.value for i in at.info)
+    assert [r for r in at.radio if r.label == "수령 방법"][0].options == ["PDF 내려받기", "방문 수령(원본)"]
+    home = run("pages/worker/home.py", WORKER)
+    assert any("새로 발급된 증명서" in m.value and "2건" in m.value for m in home.markdown)

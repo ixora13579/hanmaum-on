@@ -1,4 +1,4 @@
-"""근로자 홈 (설계서 9장): 내 연차 잔여, 진행 중 신청, 새 공고, 안전 정보.
+"""근로자 홈 (설계서 9장): 내 연차 잔여, 진행 중 신청, 새 공고, 새로 발급된 증명서, 안전 정보.
 
 근로자 전용 화면이다. 관리자 계정에는 이 페이지가 등록되지 않는다 (app.py, core.ui.guard).
 현장직 기준: 홈 → '휴가·복무 신청' 한 번으로 신청 화면에 간다.
@@ -9,7 +9,7 @@ from decimal import Decimal
 
 import streamlit as st
 
-from core import apis, db, safety, service
+from core import apis, certificates, db, safety, service
 from core.ui import card, guard, hero, page_link
 
 user = guard("my_home")
@@ -54,6 +54,15 @@ with col3:
         page_link("pages/notices.py", "공고 보기", ":material/campaign:")
     except Exception:
         card("새 공고", "불러오지 못했습니다.")
+
+# 새로 발급된 증명서 (앱 안 알림: 발급 뒤 아직 내려받지 않았거나 방문 수령 대기인 건, 설계서 5.2.8)
+try:
+    fresh_certs = certificates.unseen_count(db.certificates_of(user.employee_id))
+except Exception:
+    fresh_certs = 0
+if fresh_certs:
+    card("새로 발급된 증명서", f"<b style='font-size:1.6rem'>{fresh_certs}건</b> · 내려받기 또는 방문 수령 대기")
+    page_link("pages/worker/requests.py", "내 신청 현황 > 증명서 보기", ":material/workspace_premium:")
 
 # 오늘의 안전 정보 (공공 API, 키가 없거나 실패하면 샘플 데이터 — 출처 표시)
 try:

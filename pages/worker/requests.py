@@ -14,7 +14,7 @@ from zoneinfo import ZoneInfo
 
 import streamlit as st
 
-from core import db, service
+from core import certificates, db, service
 from core.ui import guard, hero, need_supabase, show_error
 
 KST = ZoneInfo("Asia/Seoul")
@@ -114,6 +114,9 @@ with tab_cert:
         c1, c2 = st.columns(2)
         cert_type = c1.radio("종류", service.CERT_TYPES, horizontal=True)
         copies = c2.number_input("매수", min_value=1, max_value=5, value=1)
+        receive = st.radio("수령 방법", certificates.RECEIVE_METHODS, horizontal=True,
+                           help="PDF 내려받기: 담당자가 직인을 찍은 PDF 를 올리면 여기서 내려받습니다. "
+                                "방문 수령(원본): 담당 부서에서 직인을 찍은 원본을 받습니다.")
         purpose = st.text_input("용도 (필수, 예: 금융기관 제출)", max_chars=100)
         submit_to = st.text_input("제출처 (선택)", max_chars=100)
         st.caption("증명서에는 주민등록번호를 적지 않습니다. 관할 담당자가 직인을 찍은 증명서(PDF)를 올리면 "
@@ -124,7 +127,7 @@ with tab_cert:
             st.error("용도를 입력하세요.")
         else:
             try:
-                db.create_certificate(user.employee_id, cert_type, purpose, submit_to, copies)
+                db.create_certificate(user.employee_id, cert_type, purpose, submit_to, copies, receive)
             except Exception as e:
                 show_error(e)
             else:
@@ -141,10 +144,15 @@ with tab_cert:
     for c in certs:
         with st.container(border=True):
             st.markdown(f"**{c['cert_type']}** · {c['copies']}부 · {service.CERT_STATUS_LABEL.get(c['status'], c['status'])}"
-                        + (f" · 발급번호 {c['issue_no']}" if c.get("issue_no") else ""))
+                        + (f" · 발급번호 {certificates.issue_no_text(c['issue_no'])}" if c.get("issue_no") else "")
+                        + f" · {c.get('receive_method') or certificates.RECEIVE_PDF}")
             st.caption(f"신청일 {_kst(c['created_at'])} · 용도 {c['purpose']}"
                        + (f" · 제출처 {c['submit_to']}" if c.get("submit_to") else "")
                        + (f"  \n처리 사유: {c['decision_reason']}" if c.get("decision_reason") else ""))
+            if c["status"] == "발급" and c.get("receive_method") == certificates.RECEIVE_VISIT:
+                done = bool(c.get("received_at"))
+                (st.success if done else st.info)(certificates.receive_status(c)
+                                                  + ("" if done else " — 담당 부서에서 직인을 찍은 원본을 받으세요."))
             if c["status"] == "발급" and c.get("file_path"):
                 if st.button("증명서 PDF 내려받기", key=f"dl_{c['id']}", type="primary"):
                     try:
@@ -152,9 +160,10 @@ with tab_cert:
                     except Exception as e:
                         show_error(e)
                     else:
+                        db.mark_certificate_downloaded(c["id"])
                         st.link_button("PDF 열기 · 60초 안에 여세요", url)
                         st.caption("보안을 위해 이 주소는 60초 뒤 만료됩니다. 다시 받으려면 버튼을 다시 누르세요.")
-            elif c["status"] == "발급":
+            elif c["status"] == "발급" and c.get("receive_method") != certificates.RECEIVE_VISIT:
                 st.info("예전 방식으로 발급되어 내려받을 PDF 가 없습니다. 관할 담당자에게 재발급을 요청하세요.")
             elif c["status"] == "신청":
                 if st.button("신청 취소", key=f"cert_cancel_{c['id']}"):

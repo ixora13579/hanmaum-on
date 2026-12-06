@@ -21,10 +21,11 @@ from __future__ import annotations
 import hashlib
 import re
 import uuid
-from datetime import date, datetime, timedelta, timezone
+from datetime import date, datetime, timedelta
 from html import escape
 
 from core import rules
+from core.ui import KST, fmt_kst, to_kst
 
 MAX_PDF_BYTES = 5 * 1024 * 1024
 RETENTION_DAYS = 90
@@ -62,7 +63,7 @@ def render(cert: dict, today: date | None = None, draft: bool = False, issuer_na
     end = date.fromisoformat(emp["retire_date"]) if retired else today
     kind = cert["cert_type"]
     period = f"{hire.isoformat()} ~ {end.isoformat() if retired else '현재'} ({service_length(hire, end)})"
-    issued = "____년 __월 __일" if draft else (cert.get("issued_at") or today.isoformat())[:10]
+    issued = "____년 __월 __일" if draft else (fmt_kst(cert.get("issued_at"), with_time=False) or today.isoformat())
     statement = ("위 사람은 위와 같이 재직하고 있음을 증명합니다." if kind == "재직증명서"
                  else "위 사람은 위와 같이 근무하였음(근무하고 있음)을 증명합니다.")
     rows = [
@@ -143,10 +144,8 @@ def retention_passed(issued_at, today: date | None = None) -> bool:
     """발급 후 90일이 지났는지 (표시만, 자동 삭제는 하지 않는다)."""
     if not issued_at:
         return False
-    d = datetime.fromisoformat(str(issued_at).replace("Z", "+00:00"))
-    d = d if d.tzinfo else d.replace(tzinfo=timezone.utc)
-    today = today or datetime.now(timezone(timedelta(hours=9))).date()
-    return d.astimezone(timezone(timedelta(hours=9))).date() + timedelta(days=RETENTION_DAYS) < today
+    today = today or datetime.now(KST).date()
+    return to_kst(issued_at).date() + timedelta(days=RETENTION_DAYS) < today
 
 
 def file_caption(cert: dict) -> str:
@@ -154,9 +153,9 @@ def file_caption(cert: dict) -> str:
     if not cert.get("file_path"):
         return "올린 파일 없음"
     if cert.get("file_voided_at"):
-        return (f"올린 파일 무효 처리됨 ({str(cert['file_voided_at'])[:10]}"
+        return (f"올린 파일 무효 처리됨 ({fmt_kst(cert['file_voided_at'], with_time=False)}"
                 + (f", 사유: {cert['file_void_reason']}" if cert.get("file_void_reason") else "") + ") — 다시 올리거나 재발급하세요")
-    at = str(cert.get("file_uploaded_at") or "")[:16].replace("T", " ")
+    at = fmt_kst(cert.get("file_uploaded_at"))
     return f"올린 파일 있음 · {at} · 확인값 {str(cert.get('file_sha256') or '')[:8]}"
 
 
@@ -239,7 +238,7 @@ def ledger_rows(certs, orgs_by_id: dict[int, dict], year: int | None = None) -> 
     for c in certs:
         if c.get("status") != "발급":
             continue
-        issued = str(c.get("issued_at") or "")[:10]
+        issued = fmt_kst(c.get("issued_at"), with_time=False)
         if year and not issued.startswith(str(year)):
             continue
         org = orgs_by_id.get(c.get("issue_org_id")) or {}

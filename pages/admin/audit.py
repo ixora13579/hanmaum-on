@@ -13,7 +13,7 @@ import pandas as pd
 import streamlit as st
 
 from core import audit, db
-from core.ui import guard, hero
+from core.ui import fmt_kst, guard, hero
 
 KST = ZoneInfo("Asia/Seoul")
 user = guard("audit")
@@ -50,7 +50,7 @@ if not rows:
     st.info("조건에 맞는 기록이 없습니다.")
 else:
     df = pd.DataFrame([{
-        "시각": datetime.fromisoformat(r["at"].replace("Z", "+00:00")).astimezone(KST).strftime("%Y-%m-%d %H:%M:%S"),
+        "시각": fmt_kst(r["at"], seconds=True),
         "행위자": who.get(r["actor_id"], "(시스템·SQL)" if not r["actor_id"] else "(알 수 없음)"),
         "행위": r["action"],
         "대상": audit.target_label(r["target_type"], r["target_id"]),

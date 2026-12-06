@@ -134,8 +134,9 @@ def test_worker_sees_status_link_and_completes_after_check(fake):
     titles = [m.value for m in at.markdown if m.value.startswith("**")]
     assert titles == ["**정기 안전보건교육** · 미이수", "**B기관 동절기 안전교육** · 이수 · 확인대기", "**다음 달 교육** · 미이수"]
     done = [b for b in at.button if b.label == "이수 완료"]
-    assert [b.disabled for b in done] == [True, True, True]                     # 확인 전·이수함·기간 전 모두 꺼짐
-    assert [c.disabled for c in at.checkbox] == [False, True, True]
+    assert [b.disabled for b in done] == [True, True]                           # 이수한 교육은 버튼 자체가 없음
+    assert [c.disabled for c in at.checkbox] == [False, True]                   # 확인 전 / 기간 전
+    assert [x.value for x in at.success] == ["이수 완료(2026-12-03 10:00 한국 시간)"]   # 01:00 UTC → 10:00 KST
     at.checkbox[0].check().run()
     [b for b in at.button if b.label == "이수 완료"][0].click().run()
     assert fake.completes == [(1, 6)]
@@ -193,3 +194,9 @@ def test_no_cache_no_service_key():
     for path in ("pages/worker/trainings.py", "pages/admin/trainings.py", "core/trainings.py"):
         src = (ROOT / path).read_text(encoding="utf-8")
         assert "st.cache" not in src and "service_role" not in src
+
+
+def test_done_text_is_korean_time():
+    assert tr.done_text({"completed_at": "2026-12-05T15:30:00+00:00"}) == "이수 완료(2026-12-06 00:30 한국 시간)"
+    from core.ui import fmt_kst
+    assert fmt_kst("2026-12-03T01:00:00Z") == "2026-12-03 10:00"              # 공용 함수 사용

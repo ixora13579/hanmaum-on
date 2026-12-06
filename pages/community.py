@@ -11,16 +11,13 @@
 비공개 커뮤니티는 선택 기능이라 이 화면에서 다루지 않는다.
 """
 
-from datetime import datetime
-from zoneinfo import ZoneInfo
 
 import streamlit as st
 
 from core import community as cm
 from core import db
-from core.ui import guard, hero, need_supabase, show_error
+from core.ui import fmt_kst, guard, hero, need_supabase, show_error
 
-KST = ZoneInfo("Asia/Seoul")
 user = guard("community")
 hero("커뮤니티", "직원이 직접 개설·운영하는 공개 커뮤니티입니다. 선거·노조 소식 등 직원 공고도 여기에 올립니다.")
 if need_supabase():
@@ -43,7 +40,7 @@ org_names = {o["id"]: o["name"] for o in orgs}
 
 
 def _kst(v: str | None) -> str:
-    return datetime.fromisoformat(v.replace("Z", "+00:00")).astimezone(KST).strftime("%Y-%m-%d %H:%M") if v else ""
+    return fmt_kst(v)                                  # 공용 한국 시간 표시 (core.ui.fmt_kst)
 
 
 def _update(post_id: int, values: dict, done: str) -> None:
@@ -61,7 +58,7 @@ def render_post(p: dict, is_owner: bool, key: str = "c") -> None:
     mine = p["author_id"] == my_uid
     moderator = cm.can_moderate(is_owner, is_sysadmin)
     flags = ("📌 " if p.get("pinned") else "") + ("[숨김] " if p.get("hidden") else "")
-    with st.expander(f"{flags}{cm.plain(p['title'])} — {cm.author_label(p['author_id'], my_uid)} · {_kst(p['created_at'])[:10]}"):
+    with st.expander(f"{flags}{cm.plain(p['title'])} — {cm.author_label(p['author_id'], my_uid)} · {fmt_kst(p['created_at'], with_time=False)}"):
         if p.get("hidden"):
             st.caption("숨김 처리된 글입니다. 작성자·운영자·시스템 관리자에게만 보입니다.")
         st.markdown(cm.plain(p.get("body")) or " ")

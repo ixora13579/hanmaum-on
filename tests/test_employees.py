@@ -206,7 +206,7 @@ def test_rating_helpers():
     assert em.rating_for(EVALS, 2025) == "C" and em.rating_for(EVALS, 2023) is None
     assert em.hold_eval_year(date(2026, 3, 1)) == 2025
     rows = em.rating_rows(EVALS, me=ME)
-    assert rows[0] == {"평가 연도": "2025년", "등급": "C", "입력자": "나", "입력 일시": "2026-01-10 01:00"}
+    assert rows[0] == {"평가 연도": "2025년", "등급": "C", "입력자": "나", "입력 일시": "2026-01-10 10:00"}  # 한국 시간
     assert ME not in str(rows) and list(em.rating_rows(EVALS, for_admin=False)[0]) == ["평가 연도", "등급"]
 
 

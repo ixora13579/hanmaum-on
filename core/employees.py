@@ -17,7 +17,7 @@ from __future__ import annotations
 from collections.abc import Iterable
 from datetime import date, timedelta
 
-from core.ui import mask_name
+from core.ui import fmt_kst, mask_name
 
 STATUSES = ("재직", "퇴직")
 EDITABLE = ("name", "job_type")
@@ -345,10 +345,10 @@ def history_rows(history: Iterable[dict], me: str | None = None, for_admin: bool
                "사유": reason_label(h["reason_code"])}
         if for_admin:
             row["처리자"] = "나" if me and h.get("processed_by") == me else "관리자"
-            row["처리 일시"] = str(h.get("processed_at") or "")[:16].replace("T", " ")
+            row["처리 일시"] = fmt_kst(h.get("processed_at"))
         if h.get("cancelled_at"):                            # 정정 취소: 지우지 않고 줄 그어 보여 준다
             row = {k: strike(v) for k, v in row.items()}
-            row["상태"] = f"정정 취소 ({str(h['cancelled_at'])[:10]}" + (f", {h['cancel_reason']})" if h.get("cancel_reason") else ")")
+            row["상태"] = f"정정 취소 ({fmt_kst(h['cancelled_at'], with_time=False)}" + (f", {h['cancel_reason']})" if h.get("cancel_reason") else ")")
         else:
             row["상태"] = "유효"
         out.append(row)
@@ -386,6 +386,6 @@ def rating_rows(evaluations: Iterable[dict], me: str | None = None, for_admin: b
         row = {"평가 연도": f"{e['eval_year']}년", "등급": e["rating"]}
         if for_admin:
             row["입력자"] = "나" if me and e.get("entered_by") == me else "관리자"
-            row["입력 일시"] = str(e.get("entered_at") or "")[:16].replace("T", " ")
+            row["입력 일시"] = fmt_kst(e.get("entered_at"))
         out.append(row)
     return out

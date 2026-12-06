@@ -24,7 +24,7 @@ import pandas as pd
 import streamlit as st
 
 from core import certificates, db, service
-from core.ui import guard, hero, need_supabase, show_error
+from core.ui import fmt_kst, guard, hero, need_supabase, show_error, to_kst
 
 user = guard("approvals")
 hero("승인 대기", f"관할 근로자의 신청을 승인·반려하고 증명서를 발급합니다. · {user.scope_label}")
@@ -88,7 +88,7 @@ with tab_leave:
             st.markdown(f"**{emp['name']}** ({emp['employee_no']}) · {emp['organizations']['name']} · {emp['job_type']}  \n"
                         f"**{r['request_type']}** · {service.period(r)} · **{service.amount(r)}** · "
                         f"{service.status_text(r['status'])}" + (" · ⚠️ 사후 신청" if r["timing"] == "사후" else ""))
-            lines = [f"신청일 {r['created_at'][:10]}"]
+            lines = [f"신청일 {fmt_kst(r['created_at'], with_time=False)}"]
             if t.get("deducts_annual"):
                 y = int(r["start_date"][:4])
                 lines.append(f"{y}년 연차 잔여 {service.days_text(balance[(r['employee_id'], y)])}")
@@ -101,7 +101,7 @@ with tab_leave:
             if t.get("evidence") and t["evidence"] != "없음":
                 lines.append(f"증빙 {t['evidence']}: {t.get('evidence_hint') or ''}")
             if r["status"] == "취소요청":
-                lines.append(f"취소 요청 사유: {r.get('cancel_reason') or '-'} ({(r.get('cancel_requested_at') or '')[:10]})")
+                lines.append(f"취소 요청 사유: {r.get('cancel_reason') or '-'} ({fmt_kst(r.get('cancel_requested_at'), with_time=False)})")
             st.caption("  \n".join(lines))
 
             reason = st.text_input("처리 사유 (반려·취소요청 반려 시 필수)", key=f"reason_{r['id']}", max_chars=200)
@@ -182,7 +182,7 @@ with sub_issue:
                         f"**{c['cert_type']}** · {c['copies']}부 · 용도 {c['purpose']} · "
                         f"수령 **{c.get('receive_method') or certificates.RECEIVE_PDF}**"
                         + (f" · 제출처 {c['submit_to']}" if c.get("submit_to") else ""))
-            st.caption(f"신청일 {c['created_at'][:10]} · 입사일 {emp['hire_date']} · 재직 상태 {emp['status']} · "
+            st.caption(f"신청일 {fmt_kst(c['created_at'], with_time=False)} · 입사일 {emp['hire_date']} · 재직 상태 {emp['status']} · "
                        f"{certificates.file_caption(c)}")
             st.download_button(
                 "① 초안 내려받기 (인쇄·직인용 HTML)",
@@ -224,7 +224,7 @@ with sub_issue:
         old = certificates.retention_passed(c.get("issued_at"))
         visit = c.get("receive_method") == certificates.RECEIVE_VISIT
         title = (f"{certificates.issue_no_text(c['issue_no'])} · {c['cert_type']} · {emp['employee_no']} · "
-                 f"발급 {str(c.get('issued_at') or '')[:10]} · {certificates.receive_status(c)}"
+                 f"발급 {fmt_kst(c.get('issued_at'), with_time=False)} · {certificates.receive_status(c)}"
                  + (" · 보관 기간 경과" if old else ""))
         with st.expander(title):
             if old:
@@ -239,7 +239,7 @@ with sub_issue:
             if c.get("file_path"):
                 _signed_link(c["id"], c["file_path"], f"iss_view_{c['id']}")
             for h in by_req.get(c["id"], []):
-                st.caption(f"이전 파일 · 발급번호 {h['issue_no']} · 교체 {str(h['replaced_at'])[:16].replace('T', ' ')}")
+                st.caption(f"이전 파일 · 발급번호 {h['issue_no']} · 교체 {fmt_kst(h['replaced_at'])}")
             data, _ = _pdf_input(f"reissue_file_{c['id']}",
                                  "재발급 PDF 올리기" + (" (방문 수령 건에 PDF 붙이기)" if visit and not c.get("file_path") else ""))
             if st.button("재발급", key=f"reissue_{c['id']}", disabled=data is None):
@@ -248,7 +248,7 @@ with sub_issue:
 with sub_ledger:
     st.caption("관리 범위에서 발급한 증명서를 발급기관·발급번호 순으로 보여 줍니다. 이름은 일부를 가립니다. "
                "'(구 번호 체계)'는 발급번호 규칙이 바뀌기 전에 발급된 건입니다.")
-    years = sorted({int(str(c["issued_at"])[:4]) for c in issued if c.get("issued_at")} | {date.today().year},
+    years = sorted({to_kst(c["issued_at"]).year for c in issued if c.get("issued_at")} | {date.today().year},
                    reverse=True)
     year = st.selectbox("발급 연도", years, format_func=lambda y: f"{y}년", key="ledger_year")
     ledger = certificates.ledger_rows(issued, orgs_by_id, year)

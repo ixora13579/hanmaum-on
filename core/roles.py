@@ -14,7 +14,7 @@ from __future__ import annotations
 from collections.abc import Iterable
 from datetime import date, datetime, timedelta, timezone
 
-from core.ui import mask_name
+from core.ui import fmt_kst, mask_name
 
 AREAS = ("인사복무", "안전", "소통", "급여", "시스템")
 MODE_LABEL = {"self": "해당 기관만", "subtree": "하위 포함"}
@@ -34,8 +34,7 @@ def to_dt(v) -> datetime | None:
 
 
 def kst_date(v) -> str:
-    d = to_dt(v)
-    return d.astimezone(KST).date().isoformat() if d else ""
+    return fmt_kst(v, with_time=False)
 
 
 def now_utc() -> datetime:

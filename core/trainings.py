@@ -11,7 +11,7 @@ from __future__ import annotations
 from collections.abc import Iterable
 from datetime import date
 
-from core.ui import mask_name
+from core.ui import fmt_kst, mask_name
 
 NOT_DONE = "미이수"
 PENDING = "이수 · 확인대기"
@@ -25,6 +25,10 @@ def to_date(v) -> date:
 def in_scope(target: str | None, scope: str, mode: str) -> bool:
     """sql app.path_in_scope 와 같은 규칙 (subtree: 같거나 하위, self: 같을 때만)."""
     return bool(target) and (target == scope or (mode == "subtree" and target.startswith(scope + ".")))
+
+
+def done_text(completion: dict) -> str:
+    return f"이수 완료({fmt_kst(completion['completed_at'])} 한국 시간)"
 
 
 def status_of(completion: dict | None) -> str:
@@ -101,7 +105,7 @@ def pending_label(c: dict) -> str:
     emp = c.get("employees") or {}
     who = f"{emp.get('employee_no', '사번 비공개')} · {mask_name(emp.get('name'))}" if emp else f"직원 #{c['employee_id']}"
     org = ((emp.get("organizations") or {}).get("name")) if emp else None
-    return f"{who}" + (f" · {org}" if org else "") + f" · 이수 {str(c['completed_at'])[:16].replace('T', ' ')}"
+    return f"{who}" + (f" · {org}" if org else "") + f" · 이수 {fmt_kst(c['completed_at'])}"
 
 
 def form_problems(title: str, link: str, start: date | None, due: date | None, org_choice_ok: bool) -> list[str]:

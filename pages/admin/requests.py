@@ -11,7 +11,7 @@ import pandas as pd
 import streamlit as st
 
 from core import db, service
-from core.ui import guard, hero, mask_name, need_supabase, show_error
+from core.ui import fmt_kst, guard, hero, mask_name, need_supabase, show_error
 
 user = guard("requests")
 hero("전체 신청 현황", f"관할 근로자의 휴가·복무 신청 전체입니다. · {user.scope_label}")
@@ -56,7 +56,7 @@ table = pd.DataFrame([{
     "사용량": service.amount(r, types.get(r["request_type"], {}).get("unit")),
     "구분": r["timing"],
     "상태": service.STATUS_LABEL.get(r["status"], r["status"]),
-    "신청일": r["created_at"][:10],
+    "신청일": fmt_kst(r["created_at"], with_time=False),
     "처리 사유": r.get("decision_reason") or "",
 } for r in view])
 st.dataframe(table, hide_index=True, width="stretch")

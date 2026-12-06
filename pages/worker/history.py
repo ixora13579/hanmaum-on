@@ -11,7 +11,7 @@ import pandas as pd
 import streamlit as st
 
 from core import db, service
-from core.ui import guard, hero, need_supabase, show_error
+from core.ui import fmt_kst, guard, hero, need_supabase, show_error
 
 user = guard("my_history")
 hero("내 이력", "연가 원장, 실제 사용 이력, 교육 이력을 확인합니다.")
@@ -56,7 +56,7 @@ with tab2:
             "유형": r["request_type"], "사용일": service.period(r),
             "사용량": service.amount(r, by_code.get(r["request_type"], {}).get("unit")),
             "구분": r["timing"], "상태": service.STATUS_LABEL.get(r["status"], r["status"]),
-            "신청일": r["created_at"][:10],
+            "신청일": fmt_kst(r["created_at"], with_time=False),
         } for r in sorted(used, key=lambda x: x["start_date"])]), hide_index=True, width="stretch")
 
 with tab3:
@@ -64,7 +64,7 @@ with tab3:
     rows = [{"구분": "교육 신청(승인)", "교육": r.get("purpose") or "-", "장소": r.get("place") or "-",
              "일자": service.period(r)} for r in edu]
     rows += [{"구분": "안전보건교육 이수", "교육": c["safety_trainings"]["title"], "장소": "-",
-              "일자": c["completed_at"][:10]} for c in trainings]
+              "일자": fmt_kst(c["completed_at"], with_time=False)} for c in trainings]
     if not rows:
         st.info("교육 이력이 없습니다.")
     else:

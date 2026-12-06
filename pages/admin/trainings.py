@@ -11,7 +11,6 @@
 
 from datetime import date
 
-import pandas as pd
 import streamlit as st
 
 from core import db

@@ -2,7 +2,32 @@
 
 from __future__ import annotations
 
+from datetime import datetime, timedelta, timezone
+
 import streamlit as st
+
+KST = timezone(timedelta(hours=9))
+
+
+def to_kst(value) -> datetime | None:
+    """DB 시각(timestamptz, UTC 문자열 또는 datetime) → 한국 시간 datetime. 비어 있으면 None.
+    날짜만 있는 값(date 열: 시작일·마감일·적용일 등)에는 쓰지 않는다."""
+    if value in (None, ""):
+        return None
+    d = value if isinstance(value, datetime) else datetime.fromisoformat(str(value).replace("Z", "+00:00"))
+    if d.tzinfo is None:
+        d = d.replace(tzinfo=timezone.utc)
+    return d.astimezone(KST)
+
+
+def fmt_kst(value, with_time: bool = True, seconds: bool = False) -> str:
+    """DB 시각을 한국 시간 문자열로: '2026-12-06 10:05' (with_time=False 면 '2026-12-06', seconds=True 면 초까지)."""
+    d = to_kst(value)
+    if d is None:
+        return ""
+    if not with_time:
+        return d.strftime("%Y-%m-%d")
+    return d.strftime("%Y-%m-%d %H:%M:%S" if seconds else "%Y-%m-%d %H:%M")
 
 NAVY = "#1B365D"
 DEEP_NAVY = "#10243E"

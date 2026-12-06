@@ -11,7 +11,7 @@ import pandas as pd
 import streamlit as st
 
 from core import db, rules, service
-from core.ui import guard, hero, mask_name, need_supabase, show_error
+from core.ui import fmt_kst, guard, hero, mask_name, need_supabase, show_error
 
 user = guard("workers")
 hero("근로자 현황", f"관할 기관·근로자별 휴가·복무 사용 현황입니다. · {user.scope_label}")
@@ -102,7 +102,7 @@ with tab2:
             "유형": r["request_type"], "사용일": service.period(r),
             "사용량": service.amount(r, by_code.get(r["request_type"], {}).get("unit")),
             "구분": r["timing"], "상태": service.STATUS_LABEL.get(r["status"], r["status"]),
-            "신청일": r["created_at"][:10], "처리 사유": r.get("decision_reason") or "",
+            "신청일": fmt_kst(r["created_at"], with_time=False), "처리 사유": r.get("decision_reason") or "",
         } for r in sorted(mine, key=lambda x: x["start_date"], reverse=True)]), hide_index=True, width="stretch")
     else:
         st.info(f"{year}년 신청이 없습니다.")

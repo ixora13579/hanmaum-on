@@ -13,7 +13,7 @@ from zoneinfo import ZoneInfo
 import streamlit as st
 
 from core import auth, db
-from core.ui import guard, hero, need_supabase
+from core.ui import fmt_kst, guard, hero, need_supabase
 
 KST = ZoneInfo("Asia/Seoul")
 user = guard("notices")
@@ -34,8 +34,7 @@ def _ts(v: str | None) -> datetime | None:
 
 
 def _kst(v: str | None) -> str:
-    t = _ts(v)
-    return t.astimezone(KST).strftime("%Y-%m-%d %H:%M") if t else ""
+    return fmt_kst(v)                                  # 공용 한국 시간 표시 (core.ui.fmt_kst)
 
 
 def _err(e: Exception) -> None:
@@ -64,7 +63,7 @@ counts = db.notice_read_counts([n["id"] for n in visible]) if can_see_counts els
 def render(n: dict) -> None:
     flags = (" · 📌" if n["pinned"] else "") + (" · 마감" if n["_closed"] else "") \
         + (" · 게시 예정" if _ts(n["start_at"]) > now else "")
-    label = f"[{n['type']}] {n['title']} — {n['display_name']} · {_kst(n['start_at'])[:10]}{flags}"
+    label = f"[{n['type']}] {n['title']} — {n['display_name']} · {fmt_kst(n['start_at'], with_time=False)}{flags}"
     with st.expander(label):
         st.markdown(n["body"] or "")
         if n.get("link_url"):

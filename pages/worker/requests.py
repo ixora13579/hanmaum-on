@@ -9,15 +9,13 @@
           (60초 동안만 쓸 수 있는 주소, 설계서 5.2.8). 시스템이 만든 HTML 증명서는 직원에게 주지 않는다.
 """
 
-from datetime import date, datetime
-from zoneinfo import ZoneInfo
+from datetime import date
 
 import streamlit as st
 
 from core import certificates, db, service
-from core.ui import guard, hero, need_supabase, show_error
+from core.ui import fmt_kst, guard, hero, need_supabase, show_error
 
-KST = ZoneInfo("Asia/Seoul")
 user = guard("my_requests")
 hero("내 신청 현황", "휴가·복무 신청 상태를 확인하고 취소하거나, 재직·경력증명서를 신청합니다.")
 if need_supabase():
@@ -25,7 +23,7 @@ if need_supabase():
 
 
 def _kst(v: str | None) -> str:
-    return datetime.fromisoformat(v.replace("Z", "+00:00")).astimezone(KST).strftime("%Y-%m-%d %H:%M") if v else ""
+    return fmt_kst(v)                                  # 공용 한국 시간 표시 (core.ui.fmt_kst)
 
 
 tab_leave, tab_cert = st.tabs(["휴가·복무", "증명서 (재직·경력)"])

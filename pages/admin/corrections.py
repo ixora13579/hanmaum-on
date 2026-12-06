@@ -15,7 +15,7 @@ import streamlit as st
 
 from core import certificates, db
 from core import employees as em
-from core.ui import guard, hero, need_supabase, show_error
+from core.ui import fmt_kst, guard, hero, need_supabase, show_error
 
 user = guard("corrections")
 hero("정정", "잘못 저장된 직무급·단계 이력과 증명서 파일을 바로잡습니다. 지우지 않고 정정 기록을 남깁니다.")
@@ -83,10 +83,10 @@ with tab_cert:
         if not c.get("has_file"):
             st.caption("올라간 파일이 없습니다.")
         elif voided:
-            st.warning(f"이미 무효 처리된 파일입니다 ({str(c['file_voided_at'])[:10]}, {c.get('file_void_reason')}). "
+            st.warning(f"이미 무효 처리된 파일입니다 ({fmt_kst(c['file_voided_at'], with_time=False)}, {c.get('file_void_reason')}). "
                        "담당자가 재발급하면 새 파일이 유효해집니다.")
         else:
-            st.caption(f"파일 올린 시각 {str(c.get('file_uploaded_at') or '')[:16].replace('T', ' ')}. "
+            st.caption(f"파일 올린 시각 {fmt_kst(c.get('file_uploaded_at'))}. "
                        "무효 처리하면 직원은 이 파일을 내려받을 수 없고, 담당자가 새 파일을 올려야 합니다.")
             reason = st.text_input("무효 사유 (필수)", max_chars=200, placeholder="무효 사유를 입력하고 Enter",
                                    key="corr_cert_reason")

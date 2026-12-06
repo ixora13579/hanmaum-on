@@ -11,8 +11,11 @@ st.navigation에 등록되지 않은 페이지는 URL로도 열 수 없다.
 
 import streamlit as st
 
+import core
 from core import auth, db
 from core.ui import apply_theme, hero
+
+core.reload_if_changed()        # push 뒤 옛 core 모듈이 남아 새 페이지와 어긋나는 것을 막는다 (core/__init__.py)
 
 st.set_page_config(page_title="한마음ON", page_icon=":material/handshake:", layout="wide")
 apply_theme()

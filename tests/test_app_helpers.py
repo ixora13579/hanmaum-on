@@ -3,6 +3,8 @@
 from datetime import date
 from decimal import Decimal
 
+from pathlib import Path
+
 import pytest
 
 from core import auth, db, rules
@@ -122,3 +124,55 @@ def test_certificate_render_has_no_resident_number_and_marks_demo():
     assert "주민등록번호" in html and "&lt;b&gt;" in html            # 미기재 안내, 입력값 이스케이프
     with pytest.raises(ValueError):
         certificates.render({**cert, "status": "신청"})
+
+
+# ---------------------------------------------------------------------------
+# 배포 뒤 옛 core 모듈이 남는 문제 (2026-12-06: 새 페이지 + 옛 core.db → "처리하지 못했습니다")
+# ---------------------------------------------------------------------------
+def test_reload_if_changed_reloads_all_core_modules_in_order_when_a_file_changed():
+    import sys
+    import core
+
+    reloaded = []
+    newer = lambda path: 4_000_000_000.0 if path.endswith("db.py") else 0.0      # noqa: E731
+    changed = core.reload_if_changed(reload=lambda m: reloaded.append(m.__name__), getmtime=newer)
+    assert changed == ["core.db"]
+    loaded = [n for n in core.RELOAD_ORDER if n in sys.modules]
+    assert reloaded == loaded                                       # 하나만 바뀌어도 전체를 의존 순서대로
+    order = core.RELOAD_ORDER
+    assert order.index("core.config") < order.index("core.db") < order.index("core.ui") < order.index("core.employees")
+    assert order.index("core.db") < order.index("core.auth") and order.index("core.rules") < order.index("core.service")
+    assert core.reload_if_changed(reload=lambda m: reloaded.append("again"), getmtime=lambda p: 0.0) == []
+    assert "again" not in reloaded                                  # 바뀐 것이 없으면 다시 불러오지 않음
+
+
+def test_reload_order_covers_every_core_module():
+    from pathlib import Path
+    import core
+
+    files = {f"core.{p.stem}" for p in (Path(core.__file__).parent).glob("*.py") if p.stem != "__init__"}
+    assert files == set(core.RELOAD_ORDER)
+
+
+def test_app_calls_reload_before_pages_run():
+    src = (Path(__file__).resolve().parent.parent / "app.py").read_text(encoding="utf-8")
+    assert src.index("core.reload_if_changed()") < src.index("st.set_page_config")
+
+
+def test_codeless_error_shows_only_its_kind_and_logs_safely(caplog):
+    from core import db
+
+    class FakeAPIError(Exception):
+        def __init__(self, code, message, details=None, hint=None):
+            super().__init__(message)
+            self.code, self.message, self.details, self.hint = code, message, details, hint
+
+    assert db.friendly_error(ConnectionError("x")) == "처리하지 못했습니다. 잠시 후 다시 시도하세요. (오류 종류 ConnectionError)"
+    assert db.friendly_error(FakeAPIError("42703", "column x does not exist")).endswith("(오류 코드 42703)")
+    with caplog.at_level("WARNING", logger="hanmaum.db"):
+        db.log_error(FakeAPIError("23505", "duplicate key", details="Key (employee_no)=(demo-worker6) already exists"), "employees")
+        db.log_error(FakeAPIError("P0001", "적용일은 입사일(2025-03-01) 이후여야 합니다"), "rpc")
+    text = caplog.text
+    assert "where=employees" in text and "code=23505" in text and "duplicate key" in text
+    assert "demo-worker6" not in text                                   # details(행 값)는 남기지 않음
+    assert "2025-03-01" not in text and "code=P0001" in text            # 업무 규칙 메시지는 코드만

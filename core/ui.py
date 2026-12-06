@@ -115,7 +115,11 @@ def show_error(e: Exception) -> None:
     """DB 오류를 화면용 문구로만 보여 준다 (내용·키·내부 경로 노출 없음, 설계서 7.3)."""
     from core import db
 
-    st.error(str(e) if isinstance(e, db.DataError) else "처리하지 못했습니다. 잠시 후 다시 시도하세요.")
+    if isinstance(e, db.DataError):
+        st.error(str(e))
+        return
+    db.log_error(e, "화면")                              # DB 밖 오류도 서버 로그에 남긴다
+    st.error(f"처리하지 못했습니다. 잠시 후 다시 시도하세요. (오류 종류 {type(e).__name__})")
 
 
 def page_link(path: str, label: str, icon: str | None = None) -> None:

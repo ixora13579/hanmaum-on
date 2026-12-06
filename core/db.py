@@ -13,7 +13,11 @@
 
 from __future__ import annotations
 
+import logging
+
 from core.config import read_setting as _read_setting
+
+log = logging.getLogger("hanmaum.db")
 
 _SESSION_KEY = "_sb_client"
 
@@ -99,14 +103,32 @@ def friendly_error(e: Exception) -> str:
         return "이미 같은 내용이 저장되어 있습니다."
     if code.startswith("23"):
         return f"입력값이 규칙에 맞지 않습니다. (오류 코드 {code})"
-    suffix = f" (오류 코드 {code})" if code.isalnum() and len(code) <= 10 else ""
+    if code.isalnum() and len(code) <= 10:
+        suffix = f" (오류 코드 {code})"
+    else:                                   # 코드가 없는 오류(연결 끊김 등)는 종류 이름만 (내용 없음)
+        suffix = f" (오류 종류 {type(e).__name__})"
     return "처리하지 못했습니다. 잠시 후 다시 시도하세요." + suffix
+
+
+def log_error(e: Exception, where: str = "") -> None:
+    """실제 오류를 서버 로그에만 남긴다 (화면에는 내보내지 않음, 설계서 7.3).
+
+    남기는 것: 위치, 오류 종류, 코드, 메시지·힌트 앞부분. 남기지 않는 것: details(행 값이 들어갈 수 있음),
+    업무 규칙 메시지(P0001, 날짜 등 개인 정보가 들어갈 수 있음), 키·토큰.
+    """
+    code = str(getattr(e, "code", "") or "")
+    message = "" if code == "P0001" else str(getattr(e, "message", "") or e)[:200]
+    hint = str(getattr(e, "hint", "") or "")[:200]
+    log.warning("DB 오류 where=%s type=%s code=%s message=%s hint=%s", where, type(e).__name__, code or "-",
+                message or "-", hint or "-")
 
 
 def _run(query):
     try:
         return query.execute().data
     except Exception as e:
+        path = getattr(getattr(query, "request", None), "path", "")
+        log_error(e, str(path).rsplit("/", 1)[-1])          # 테이블·함수 이름만 (주소·조건 값 없음)
         raise DataError(friendly_error(e)) from e
 
 

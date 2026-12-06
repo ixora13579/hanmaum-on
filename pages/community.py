@@ -257,7 +257,7 @@ with tabs[0]:
             _owner_panel(c)
 
         show_posts = cm.can_view_posts(c, state)
-        if not show_posts:
+        if not show_posts and state != "신청":           # 신청 중이면 위의 '가입 신청 중' 안내만 보인다
             st.info("비공개 커뮤니티입니다. 운영자가 가입을 승인하면 글을 보고 쓸 수 있습니다.")
 
         if show_posts and is_worker:

@@ -103,6 +103,7 @@ def test_pending_then_approved_member(fake):
     fake.state["members"] = {7: {"community_id": 7, "role": "회원", "status": "신청"}}
     at = run(pick=7)
     assert any("가입 신청 중입니다" in i.value for i in at.info) and fake.posts_read == []
+    assert not any("비공개 커뮤니티입니다" in i.value for i in at.info)            # 안내가 겹치지 않음
     [b for b in at.button if b.label == "신청 취소"][0].click().run()
     assert fake.leaves == [7]
     fake.state["members"] = {7: {"community_id": 7, "role": "회원", "status": "승인"}}

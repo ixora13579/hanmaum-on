@@ -1,0 +1,4 @@
+# 바이너리 파일은 줄 끝 변환을 하지 않는다 (Windows core.autocrlf 로 PDF 가 깨지는 것 방지)
+*.pdf  binary
+*.xlsx binary
+*.png  binary

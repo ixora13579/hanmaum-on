@@ -645,7 +645,7 @@ def delete_community(community_id: int) -> None:
 
 
 def community_member_list(community_id: int) -> list[dict]:
-    """운영자: 회원·가입 신청 목록 (이름은 DB 에서 가려서 옴)."""
+    """운영자: 회원·가입 신청 목록 (이름은 DB 에서 가려서 옴, 소속 기관 이름 포함 — 12)."""
     return _run(_client().rpc("community_member_list", {"p_community_id": community_id})) or []
 
 

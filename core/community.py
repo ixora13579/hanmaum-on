@@ -126,3 +126,27 @@ def edit_values(c: dict, name: str, description: str, is_private: bool) -> dict:
     """운영자 수정: 바뀐 항목만 (이름·설명·공개 여부)."""
     new = {"name": (name or "").strip(), "description": (description or "").strip() or None, "is_private": bool(is_private)}
     return {k: v for k, v in new.items() if v != c.get(k)}
+
+
+# ---------------------------------------------------------------------------
+# 운영자 메뉴: 가입자 현황 (운영자에게만. sql/12_community_member_org.sql)
+# ---------------------------------------------------------------------------
+def member_summary(people: Iterable[dict]) -> dict:
+    """승인 회원 수(운영자 포함), 가입 신청 수, 기관별 승인 회원 수."""
+    people = list(people)
+    approved = [m for m in people if m.get("status") == "승인"]
+    by_org: dict[str, int] = {}
+    for m in approved:
+        name = m.get("org_name") or "소속 정보 없음"
+        by_org[name] = by_org.get(name, 0) + 1
+    return {"approved": len(approved), "pending": sum(1 for m in people if m.get("status") == "신청"),
+            "by_org": dict(sorted(by_org.items(), key=lambda kv: (-kv[1], kv[0])))}
+
+
+def member_rows(people: Iterable[dict]) -> list[dict]:
+    """가입자 현황 표: 가린 이름·소속 기관·역할·상태·가입일(한국 시간)."""
+    from core.ui import fmt_kst
+
+    return [{"이름": m.get("masked_name") or "이름 비공개", "소속 기관": m.get("org_name") or "-",
+             "역할": m.get("role"), "상태": m.get("status"), "가입일": fmt_kst(m.get("joined_at"))}
+            for m in people]

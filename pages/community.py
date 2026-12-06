@@ -15,6 +15,7 @@
 """
 
 
+import pandas as pd
 import streamlit as st
 
 from core import community as cm
@@ -114,14 +115,21 @@ def render_post(p: dict, is_owner: bool, key: str = "c") -> None:
 
 
 def _owner_panel(c: dict) -> None:
-    """운영자 관리: 가입 신청 승인·거절, 회원 내보내기, 정보 수정, 삭제."""
+    """운영자 메뉴: 가입자 현황, 가입 신청 승인·거절, 회원 내보내기, 정보 수정, 삭제 (운영자에게만 보인다)."""
     cid = c["id"]
-    with st.expander("운영자 관리"):
+    with st.expander("운영자 메뉴"):
         try:
             people = db.community_member_list(cid)
         except Exception as e:
             show_error(e)
             people = []
+        summary = cm.member_summary(people)
+        st.markdown(f"**가입자 현황** · 승인 회원 {summary['approved']}명 · 가입 신청 {summary['pending']}건")
+        if summary["by_org"]:
+            st.caption("기관별 회원 수: " + " · ".join(f"{k} {v}명" for k, v in summary["by_org"].items()))
+        if people:
+            st.dataframe(pd.DataFrame(cm.member_rows(people)), hide_index=True, width="stretch")
+        st.caption("운영자에게만 보이는 정보입니다. 이름은 일부를 가립니다.")
         waiting = [m for m in people if m["status"] == "신청"]
         joined = [m for m in people if m["status"] == "승인" and m["role"] != "운영자"]
         st.markdown(f"**가입 신청** {len(waiting)}건")
@@ -197,7 +205,7 @@ tabs = st.tabs(tab_names)
 # =============================================================================
 with tabs[0]:
     if not is_worker:
-        st.info("관리자 계정은 공개 커뮤니티를 열람만 합니다. 직원 공고(선거·노조 소식 등)는 직원이 직접 게시합니다."
+        st.info("관리자 계정은 공개 커뮤니티를 열람만 합니다. 노조 등 직원이 만든 커뮤니티 글은 직원이 직접 게시합니다."
                 + (" 신고된 글은 '신고된 글' 탭에서 숨길 수 있습니다." if is_sysadmin else ""))
     if not comms:
         st.info("볼 수 있는 커뮤니티가 없습니다." + (" '커뮤니티 개설' 탭에서 만들 수 있습니다." if is_worker else ""))

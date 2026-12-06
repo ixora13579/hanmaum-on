@@ -23,9 +23,12 @@ PRIV = {"id": 7, "name": "가상 노조", "description": "조합원 소식 (가�
 MINE = {**PRIV, "id": 8, "name": "내 비공개 모임", "owner_id": ME}
 POSTS = [{"id": 1, "community_id": 7, "author_id": OTHER, "title": "회원 공지", "body": "x", "link_url": None,
           "pinned": False, "hidden": False, "report_count": 0, "created_at": "2026-12-02T00:00:00+00:00"}]
-PEOPLE = [{"user_id": ME, "masked_name": "시****06", "role": "운영자", "status": "승인", "joined_at": "2026-12-01T00:00:00+00:00"},
-          {"user_id": "u5", "masked_name": "시****05", "role": "회원", "status": "신청", "joined_at": "2026-12-02T01:00:00+00:00"},
-          {"user_id": "u9", "masked_name": "시****09", "role": "회원", "status": "승인", "joined_at": "2026-12-02T02:00:00+00:00"}]
+PEOPLE = [{"user_id": ME, "masked_name": "시****06", "org_name": "B-1기관", "role": "운영자", "status": "승인",
+           "joined_at": "2026-12-01T00:00:00+00:00"},
+          {"user_id": "u5", "masked_name": "시****05", "org_name": "B-1기관", "role": "회원", "status": "신청",
+           "joined_at": "2026-12-02T01:00:00+00:00"},
+          {"user_id": "u9", "masked_name": "시****09", "org_name": "B-2기관", "role": "회원", "status": "승인",
+           "joined_at": "2026-12-02T16:30:00+00:00"}]
 
 
 def test_helpers():
@@ -151,5 +154,44 @@ def test_admin_account_sees_no_owner_tools(fake, monkeypatch):
     at = AppTest.from_file(str(ROOT / "pages" / "community.py"), default_timeout=30)
     at.session_state["user"] = asdict(admin)
     at.run()
-    assert not at.exception and not [e for e in at.expander if e.label == "운영자 관리"]
+    assert not at.exception and not [e for e in at.expander if e.label == "운영자 메뉴"]
     assert not [b for b in at.button if b.label in ("가입", "가입 신청", "커뮤니티 삭제")]
+
+
+# ---------------------------------------------------------------------------
+# 운영자 메뉴: 가입자 현황 (sql/12_community_member_org.sql)
+# ---------------------------------------------------------------------------
+def test_member_summary_and_rows():
+    sm = cm.member_summary(PEOPLE)
+    assert sm == {"approved": 2, "pending": 1, "by_org": {"B-1기관": 1, "B-2기관": 1}}
+    rows = cm.member_rows(PEOPLE)
+    assert list(rows[0]) == ["이름", "소속 기관", "역할", "상태", "가입일"]
+    assert rows[2] == {"이름": "시****09", "소속 기관": "B-2기관", "역할": "회원", "상태": "승인",
+                       "가입일": "2026-12-03 01:30"}                                 # 한국 시간 (날짜 넘어감)
+    assert cm.member_summary([])["by_org"] == {}
+
+
+def test_owner_menu_shows_member_status_table(fake):
+    at = run(pick=8)
+    assert not at.exception, [e.value for e in at.exception]
+    assert [e.label for e in at.expander if e.label == "운영자 메뉴"] == ["운영자 메뉴"]
+    assert any("가입자 현황** · 승인 회원 2명 · 가입 신청 1건" in m.value for m in at.markdown)
+    assert any("기관별 회원 수: B-1기관 1명 · B-2기관 1명" in c.value for c in at.caption)
+    table = [d.value for d in at.dataframe if "소속 기관" in d.value.columns][0]
+    assert list(table.columns) == ["이름", "소속 기관", "역할", "상태", "가입일"]
+    assert "시연근로자" not in table.to_string()
+
+
+def test_member_counts_hidden_from_non_owners(fake):
+    fake.state["members"] = {7: {"community_id": 7, "role": "회원", "status": "승인"}}
+    at = run(pick=7)                                                              # 승인 회원(운영자 아님)
+    text = " ".join(m.value for m in at.markdown) + " ".join(c.value for c in at.caption)
+    assert not [e for e in at.expander if e.label == "운영자 메뉴"]
+    assert "가입자 현황" not in text and "승인 회원" not in text and "기관별 회원 수" not in text
+    assert not [d for d in at.dataframe if "소속 기관" in d.value.columns]
+
+
+def test_admin_notice_wording():
+    src = (ROOT / "pages" / "community.py").read_text(encoding="utf-8")
+    assert "노조 등 직원이 만든 커뮤니티 글은 직원이 직접 게시합니다." in src
+    assert "직원 공고(선거·노조 소식 등)는 직원이 직접 게시합니다." not in src and "운영자 관리\"" not in src

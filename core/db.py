@@ -411,6 +411,38 @@ def change_employee_grade(employee_id: int, change_type: str, to_grade: str | No
         "p_grade_since": grade_since}))
 
 
+# --- 권한관리 (설계서 4.2·4.3). RLS: 조회는 본인 권한 또는 시스템 관리자, 부여·수정은 시스템 관리자(본인 제외) --
+def officials_list() -> list[dict]:
+    """관리자(공무원) 계정. 시스템 관리자는 전체, 그 밖에는 본인 행만 (RLS). 근로자 계정은 이 표에 없다."""
+    return _run(_client().table("officials")
+                .select("user_id, official_no, name, status, organizations!inner(name, path)")
+                .order("official_no")) or []
+
+
+def role_grants_list() -> list[dict]:
+    """관리자 권한. 시스템 관리자는 전체, 그 밖에는 본인 권한만 (RLS)."""
+    return _run(_client().table("role_grants")
+                .select("id, user_id, area, scope_path, scope_mode, granted_at, expires_at, memo")
+                .order("granted_at", desc=True)) or []
+
+
+def grant_role(user_id: str, area: str, scope_path: str, scope_mode: str, expires_at: str | None,
+               memo: str | None) -> None:
+    """권한 부여. 부여자·부여일은 DB 트리거가 정하고, 로그기록도 트리거가 남긴다."""
+    data = _run(_client().table("role_grants").insert({
+        "user_id": user_id, "area": area, "scope_path": scope_path, "scope_mode": scope_mode,
+        "expires_at": expires_at, "memo": memo or None}))
+    if not data:
+        raise DataError("권한을 부여하지 못했습니다. 권한이 없거나 이미 있는 권한입니다.")
+
+
+def update_role_grant(grant_id: int, values: dict) -> None:
+    """만료일·메모 변경 (회수 = 만료일을 지금으로, 연장, 회수된 권한 다시 부여)."""
+    data = _run(_client().table("role_grants").update(values).eq("id", grant_id))
+    if not data:
+        raise DataError("처리할 수 없는 권한입니다. 본인 권한이거나 권한이 없습니다.")
+
+
 def scope_quotas(year: int) -> list[dict]:
     return _run(_client().table("headcount_quotas")
                 .select("org_id, job_type, year, quota, organizations!inner(name, path)")

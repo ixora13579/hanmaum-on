@@ -17,7 +17,7 @@ from collections.abc import Callable
 
 # 다른 core 모듈을 불러 쓰는 모듈은 뒤에 (config·apis → db → ui → employees 등)
 RELOAD_ORDER = ("core.config", "core.apis", "core.audit", "core.rules", "core.db", "core.ui", "core.service",
-                "core.certificates", "core.safety", "core.community", "core.employees", "core.roles", "core.auth")
+                "core.certificates", "core.safety", "core.community", "core.employees", "core.roles", "core.trainings", "core.auth")
 
 _STARTED = time.time()                 # core 패키지를 처음 불러온 시각 (하위 모듈은 이보다 뒤에 불러옴)
 _LOADED: dict[str, float] = {}         # 다시 불러온 모듈의 시각

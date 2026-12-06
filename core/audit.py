@@ -42,7 +42,8 @@ TARGET_LABELS = {
     "leave_promotion_history": "사용촉진 이력", "leave_compensation_rules": "연가보상 기준",
     "leave_compensation": "연가보상", "leave_compensation_payments": "연가보상 지급", "work_rules": "근로조건 기준표",
     "request_types": "신청 유형", "notices": "공고", "notice_targets": "공고 대상", "communities": "커뮤니티",
-    "community_posts": "게시글", "safety_trainings": "안전교육", "account": "계정",
+    "community_posts": "게시글", "safety_trainings": "안전교육",
+    "safety_training_completions": "안전교육 이수", "account": "계정",
 }
 
 

@@ -214,6 +214,56 @@ def training_completions_of(employee_id: int) -> list[dict]:
                 .eq("employee_id", employee_id).order("completed_at", desc=True)) or []
 
 
+# --- 안전교육 (설계서 9장, 02_rls.sql 13번). 대상·권한은 RLS 가 거른다 --------------------------
+def trainings() -> list[dict]:
+    """보이는 안전교육: 직원은 전체 대상 또는 내 기관이 대상 기관 하위인 교육, '안전' 관리자는 관리 범위, 시스템 관리자는 전체."""
+    return _run(_client().table("safety_trainings")
+                .select("id, org_id, title, description, link_url, start_date, due_date, created_at")
+                .order("due_date", desc=True)) or []
+
+
+def my_training_completions(employee_id: int) -> list[dict]:
+    return _run(_client().table("safety_training_completions")
+                .select("training_id, completed_at, confirmed_by").eq("employee_id", employee_id)) or []
+
+
+def complete_training(training_id: int, employee_id: int) -> None:
+    """본인 이수 등록 (confirmed_by 비움, RLS). 로그기록은 행위와 교육 번호만."""
+    _run(_client().table("safety_training_completions")
+         .insert({"training_id": training_id, "employee_id": employee_id}))
+    write_audit("안전교육 이수", "safety_trainings", str(training_id), {})
+
+
+def create_training(org_id: int | None, title: str, description: str, link_url: str | None,
+                    start_date: str, due_date: str) -> None:
+    """교육 등록 (대상 기관 '안전' 관리자, 전체 대상은 시스템 관리자. RLS). 로그기록은 DB 트리거가 남긴다."""
+    data = _run(_client().table("safety_trainings").insert({
+        "org_id": org_id, "title": title.strip(), "description": (description or "").strip(),
+        "link_url": (link_url or "").strip() or None, "start_date": start_date, "due_date": due_date}))
+    if not data:
+        raise DataError("교육을 등록하지 못했습니다. 대상 기관에 대한 '안전' 권한을 확인하세요.")
+
+
+def training_completions(training_ids: list[int]) -> list[dict]:
+    """교육별 이수 기록 (관리 범위 '안전' 관리자·시스템 관리자, RLS).
+    직원 정보는 employees RLS 를 따로 따르므로 inner 조인하지 않는다(볼 수 없으면 비어 옴)."""
+    if not training_ids:
+        return []
+    return _run(_client().table("safety_training_completions")
+                .select("training_id, employee_id, completed_at, confirmed_by, "
+                        "employees(employee_no, name, organizations(name, path))")
+                .in_("training_id", training_ids).order("completed_at")) or []
+
+
+def confirm_training(training_id: int, employee_id: int, confirmer: str) -> None:
+    """이수 확인 (confirmed_by = 내 계정). 아직 확인되지 않은 건만."""
+    data = _run(_client().table("safety_training_completions").update({"confirmed_by": confirmer})
+                .eq("training_id", training_id).eq("employee_id", employee_id).is_("confirmed_by", "null"))
+    if not data:
+        raise DataError("확인할 수 없는 이수 기록입니다. 이미 확인됐거나 권한이 없습니다.")
+    write_audit("안전교육 이수 확인", "safety_trainings", str(training_id), {"employee_id": employee_id})
+
+
 def create_request(row: dict) -> dict:
     """신청 저장. 상태('신청')·사전/사후 구분은 DB 트리거가 정한다."""
     data = _run(_client().table("leave_requests").insert({**row, "status": "신청"}))

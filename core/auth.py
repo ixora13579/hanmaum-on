@@ -51,6 +51,7 @@ MENUS: dict[str, tuple[str, str, str]] = {
     "my_requests": ("pages/worker/requests.py", "내 신청 현황", ":material/pending_actions:"),
     "my_history": ("pages/worker/history.py", "내 이력", ":material/history:"),
     "my_profile": ("pages/worker/profile.py", "내 인사정보", ":material/person:"),
+    "my_trainings": ("pages/worker/trainings.py", "내 안전교육", ":material/school:"),
     # 관리자 전용 (pages/admin)
     "admin_home": ("pages/admin/home.py", "관리자 홈", ":material/dashboard:"),
     "approvals": ("pages/admin/approvals.py", "승인 대기", ":material/task_alt:"),
@@ -61,6 +62,7 @@ MENUS: dict[str, tuple[str, str, str]] = {
     "roles": ("pages/admin/roles.py", "권한관리", ":material/admin_panel_settings:"),
     "audit": ("pages/admin/audit.py", "로그기록", ":material/fact_check:"),
     "corrections": ("pages/admin/corrections.py", "정정", ":material/edit_note:"),
+    "trainings": ("pages/admin/trainings.py", "안전교육", ":material/model_training:"),
     # 공통
     "notices": ("pages/notices.py", "공고", ":material/campaign:"),
     "community": ("pages/community.py", "커뮤니티", ":material/forum:"),
@@ -68,12 +70,14 @@ MENUS: dict[str, tuple[str, str, str]] = {
     "settings": ("pages/settings.py", "설정", ":material/settings:"),
 }
 
-WORKER_MENUS = ["my_home", "my_apply", "my_requests", "my_history", "my_profile",
+WORKER_MENUS = ["my_home", "my_apply", "my_requests", "my_history", "my_profile", "my_trainings",
                 "notices", "community", "safety", "settings"]
 # 관할 근로자의 개인별 신청·승인·현황 ('인사복무' 권한이 있어야 메뉴가 생긴다)
 HR_MENUS = ("approvals", "requests", "workers", "headcount", "employees")
 _ORG_ADMIN = ["admin_home", "approvals", "requests", "workers", "headcount", "employees",
-              "notices", "community", "safety", "roles", "settings"]
+              "notices", "community", "safety", "trainings", "roles", "settings"]
+# 안전교육 관리 ('안전' 권한이 있어야 메뉴가 생긴다. 시스템 관리자는 전체)
+SAFETY_MENUS = ("trainings",)
 
 ROLE_MENUS: dict[str, list[str]] = {
     "worker": WORKER_MENUS,
@@ -82,7 +86,7 @@ ROLE_MENUS: dict[str, list[str]] = {
     "hq_admin": _ORG_ADMIN,
     # 권한 매트릭스: 시스템 관리자는 전체 통계·로그·권한·전체 공고. 승인·개인별 상세는 하지 않는다
     "system_admin": ["admin_home", "headcount", "employees", "notices", "community", "safety",
-                     "roles", "audit", "corrections", "settings"],
+                     "trainings", "roles", "audit", "corrections", "settings"],
     "official": ["admin_home", "notices", "safety", "settings"],
 }
 
@@ -96,6 +100,8 @@ def menus_for(role: str, areas: tuple[str, ...] | None = None) -> list[str]:
     keys = list(ROLE_MENUS.get(role, []))
     if areas is not None and role not in ("worker", "system_admin") and "인사복무" not in areas:
         keys = [k for k in keys if k not in HR_MENUS]
+    if areas is not None and role not in ("worker", "system_admin") and "안전" not in areas:
+        keys = [k for k in keys if k not in SAFETY_MENUS]
     return keys
 
 
